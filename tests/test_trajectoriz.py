@@ -879,7 +879,7 @@ def test_iter_local_records_skips_backup_copy_of_live_session(tmp_path, monkeypa
 
     monkeypatch.setattr(tz, "_iter_live_local_records", lambda cwd: iter([rec(live)]))
     monkeypatch.setattr(
-        tz, "_iter_extra_folder_records", lambda cwd: iter([rec(backup), rec(only_backup)])
+        tz, "_iter_extra_folder_records", lambda cwd, skip_folders=(): iter([rec(backup), rec(only_backup)])
     )
     assert [r.source for r in tz.iter_local_records("/repo")] == [live, only_backup]
 

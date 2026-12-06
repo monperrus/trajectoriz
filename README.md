@@ -229,6 +229,19 @@ trajectoriz-cli memory --unmount                # unmount (or: fusermount -u mem
 Use `--dir PATH` to expose a different repo's trajectories instead of the current directory's.
 If the mountpoint sits inside a git repo, it's added to that repo's `.gitignore` automatically.
 
+Besides the agents' own stores, trajectoriz reads the extra folders listed in
+`~/.config/trajectoriz.yaml`. A folder also listed under `memory_exclude` is left out of
+per-repo scans, the memory mount and `reindex --dir`/`--local`, but is still indexed by
+`reindex`/`refresh` and found by `search`. Use it for a large archive, which would otherwise
+be walked on every memory listing:
+
+```yaml
+folders:
+  - ~/workspace/agentic-trajectories/
+memory_exclude:
+  - ~/workspace/agentic-trajectories/
+```
+
 The mount is built for tools that walk and read files: one store scan serves the whole
 directory listing (refreshed every couple of seconds, so new sessions still show up, but
 never so often that rescanning takes more than 10% of the time: a scan walks every store), each

@@ -691,7 +691,7 @@ def test_cmd_reindex_dir_indexes_only_local_records(tmp_path, monkeypatch, capsy
     f = tmp_path / "session.jsonl"
     _write_claude_trajectory(f)
     rec = cli.TrajRecord("cl-abc", "claude", "2024-01-01T00:00:00Z", "fix the bug", f)
-    monkeypatch.setattr(cli.tz, "iter_local_records", lambda cwd: [rec])
+    monkeypatch.setattr(cli.tz, "iter_local_records", lambda cwd, skip_folders=(): [rec])
     monkeypatch.setattr(cli.tz, "iter_all_records", lambda: pytest.fail("must not index all"))
     monkeypatch.setattr(fts, "fts_db_path", lambda cache_dir=None: tmp_path / "fts.db")
 
@@ -710,7 +710,7 @@ def test_cmd_reindex_refuses_while_another_indexing_runs(tmp_path, monkeypatch, 
 
     db = tmp_path / "fts.db"
     monkeypatch.setattr(fts, "fts_db_path", lambda cache_dir=None: db)
-    monkeypatch.setattr(cli.tz, "iter_local_records", lambda cwd: pytest.fail("must not scan"))
+    monkeypatch.setattr(cli.tz, "iter_local_records", lambda cwd, skip_folders=(): pytest.fail("must not scan"))
 
     # flock locks belong to the open file description: a second open() in this
     # process conflicts exactly like another process would.
@@ -733,7 +733,7 @@ def test_cmd_reindex_runs_again_once_the_other_indexing_ended(tmp_path, monkeypa
 
     db = tmp_path / "fts.db"
     monkeypatch.setattr(fts, "fts_db_path", lambda cache_dir=None: db)
-    monkeypatch.setattr(cli.tz, "iter_local_records", lambda cwd: [])
+    monkeypatch.setattr(cli.tz, "iter_local_records", lambda cwd, skip_folders=(): [])
 
     cli.cmd_reindex(_reindex_args(dir=str(tmp_path)))
     cli.cmd_reindex(_reindex_args(dir=str(tmp_path)))  # lock released by the first

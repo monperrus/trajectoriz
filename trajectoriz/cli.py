@@ -1130,11 +1130,14 @@ def cmd_reindex(args) -> None:
     from trajectoriz._fts import fts_db_path
 
     db_path = fts_db_path()
+    # A scoped reindex runs at every agent start: it skips the archives under
+    # memory_exclude, which the global reindex still covers.
+    skip = tz.memory_excluded_folders()
     with _indexing_lock(db_path):
         if args.dir:
-            _sqlite_refresh(tz.iter_local_records(args.dir), db_path)
+            _sqlite_refresh(tz.iter_local_records(args.dir, skip), db_path)
         elif args.local:
-            _sqlite_refresh(tz.iter_local_records(os.getcwd()), db_path)
+            _sqlite_refresh(tz.iter_local_records(os.getcwd(), skip), db_path)
         else:
             _sqlite_refresh(tz.iter_all_records(), db_path)
 

@@ -1030,21 +1030,40 @@ def _cwd_matches(cwd_field: str | None, target: str) -> bool:
     return candidate.startswith(base + os.sep) if base != os.sep else candidate != os.sep
 
 
-def _iter_extra_folder_records(cwd: str | None = None):
+def _config_paths(key: str) -> list[str]:
+    """The list of paths under key in ~/.config/trajectoriz.yaml; a single string is one path."""
+    raw = load_config().get(key, [])
+    if isinstance(raw, str):
+        return [raw]
+    if isinstance(raw, list):
+        return [str(f) for f in raw]
+    return []
+
+
+def _same_dir_key(path: str) -> str:
+    return os.path.normpath(os.path.abspath(os.path.expanduser(path)))
+
+
+def memory_excluded_folders() -> list[str]:
+    """Extra folders that per-repo scans (the memory mount, `reindex --dir`) skip.
+
+    Listed under `memory_exclude` in ~/.config/trajectoriz.yaml. Meant for a big
+    archive: walking it would dominate every memory listing, while the global
+    index and search still cover it.
+    """
+    return _config_paths("memory_exclude")
+
+
+def _iter_extra_folder_records(cwd: str | None = None, skip_folders: Iterable[str] = ()):
     """Yield TrajectoryRecord objects from directories listed in ~/.config/trajectoriz.yaml.
 
     When cwd is given, files recorded against another working directory are
     skipped before their first user message is read: extra folders can hold
     thousands of trajectories, of which a single project matches a handful.
+    Folders in skip_folders are not walked at all.
     """
-    cfg = load_config()
-    raw = cfg.get("folders", [])
-    if isinstance(raw, str):
-        folders: list[str] = [raw]
-    elif isinstance(raw, list):
-        folders = [str(f) for f in raw]
-    else:
-        folders = []
+    skipped = {_same_dir_key(f) for f in skip_folders}
+    folders = [f for f in _config_paths("folders") if _same_dir_key(f) not in skipped]
     for p, fmt in iter_extra_folder_trajectories(folders):
         if cwd is not None and not _cwd_matches(_scan_cwd(p), cwd):
             continue
@@ -1062,12 +1081,13 @@ def _mirror_key(path: Path) -> tuple[str, ...]:
     return path.parts[-2:]
 
 
-def iter_local_records(cwd: str):
+def iter_local_records(cwd: str, skip_folders: Iterable[str] = ()):
     """Yield trajectory records whose working directory is cwd or a subdirectory.
 
     A relative directory is interpreted against the process's current working
     directory, as on the command line. Extra-folder copies of a session also
-    present in a live store are skipped.
+    present in a live store are skipped, and so are the extra folders named in
+    skip_folders (see memory_excluded_folders).
     """
     cwd = os.path.abspath(os.path.expanduser(cwd))
     live: set[tuple[str, ...]] = set()
@@ -1075,7 +1095,7 @@ def iter_local_records(cwd: str):
         if isinstance(rec.source, Path):
             live.add(_mirror_key(rec.source))
         yield rec
-    for rec in _iter_extra_folder_records(cwd):
+    for rec in _iter_extra_folder_records(cwd, skip_folders):
         if isinstance(rec.source, Path) and _mirror_key(rec.source) in live:
             continue
         yield rec

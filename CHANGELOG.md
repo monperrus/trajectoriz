@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `memory_exclude` in `~/.config/trajectoriz.yaml` lists extra folders that the memory
+  mount and `reindex --dir`/`--local` skip without walking them; the global `reindex`,
+  `refresh` and `search` still cover them.
 - `trajectoriz-cli reindex` and `refresh` refuse to start, with exit code 75,
   while another indexing is running, so concurrent agent sessions no longer
   pile up indexers that saturate the CPU.

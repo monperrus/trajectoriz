@@ -38,9 +38,9 @@ def repo(tmp_path, monkeypatch):
     scans = {"n": 0}
     real = tz.iter_local_records
 
-    def counting(cwd):
+    def counting(cwd, skip_folders=()):
         scans["n"] += 1
-        return real(cwd)
+        return real(cwd, skip_folders)
 
     monkeypatch.setattr(tz, "iter_local_records", counting)
     return repo_root, scans
@@ -190,9 +190,9 @@ def _slow_scans(monkeypatch, scans, seconds: float):
 
     counting = tz.iter_local_records
 
-    def slow(cwd):
+    def slow(cwd, skip_folders=()):
         time.sleep(seconds)
-        return counting(cwd)
+        return counting(cwd, skip_folders)
 
     monkeypatch.setattr(tz, "iter_local_records", slow)
 

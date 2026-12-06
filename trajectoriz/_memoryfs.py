@@ -104,7 +104,10 @@ def _source_mtime(rec: tz.TrajectoryRecord) -> float:
 
 
 class MemoryFS(fuse.Operations):
-    """Exposes trajectoriz.iter_local_records(repo_root) as ATIF files."""
+    """Exposes trajectoriz.iter_local_records(repo_root) as ATIF files.
+
+    Extra folders under `memory_exclude` in the config are left out.
+    """
 
     use_ns = True
 
@@ -158,7 +161,9 @@ class MemoryFS(fuse.Operations):
         try:
             scanned = {
                 _filename_for(rec): rec
-                for rec in tz.iter_local_records(self.repo_root)
+                for rec in tz.iter_local_records(
+                    self.repo_root, skip_folders=tz.memory_excluded_folders()
+                )
             }
         except Exception:
             # A broken store must not take the mount down with it: keep
