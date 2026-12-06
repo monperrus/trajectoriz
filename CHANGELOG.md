@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `trajectoriz-cli reindex` and `refresh` refuse to start, with exit code 75,
+  while another indexing is running, so concurrent agent sessions no longer
+  pile up indexers that saturate the CPU.
 - `trajectoriz-cli show` without an ID shows the most recent trajectory of the
   current directory, so `show --last` reaches the end of the latest session
   without a prior `list`.

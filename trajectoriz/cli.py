@@ -2,6 +2,7 @@
 """trajectoriz-cli: search and browse past agent trajectories."""
 
 import argparse
+import contextlib
 import html
 import json
 import math
@@ -1076,6 +1077,44 @@ def _recoll_topdirs() -> list[str]:
     return dirs
 
 
+EXIT_INDEXING_BUSY = 75  # EX_TEMPFAIL: another process is indexing; retry later
+
+
+def _index_lock_path(db_path: Path) -> Path:
+    return db_path.with_name(db_path.name + ".indexing.lock")
+
+
+@contextlib.contextmanager
+def _indexing_lock(db_path: Path) -> Iterator[None]:
+    """Hold the exclusive right to index db_path, or exit EXIT_INDEXING_BUSY.
+
+    Every agent session starts a background reindex; without this they pile
+    up, each scanning the same trajectories and saturating the CPU. A flock
+    is released by the kernel when its holder dies, so a crash never leaves
+    a stale lock behind.
+    """
+    import fcntl
+
+    lock_path = _index_lock_path(db_path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+", encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.seek(0)
+            holder = handle.read().strip() or "unknown"
+            print(
+                f"trajectoriz: indexing already running (pid {holder}); not starting another.",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_INDEXING_BUSY)
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"{os.getpid()}\n")
+        handle.flush()
+        yield
+
+
 def _sqlite_refresh(records, db_path, stream=None) -> None:
     """Incrementally rebuild the SQLite FTS index over the given records."""
     from trajectoriz._fts import build_index
@@ -1091,12 +1130,13 @@ def cmd_reindex(args) -> None:
     from trajectoriz._fts import fts_db_path
 
     db_path = fts_db_path()
-    if args.dir:
-        _sqlite_refresh(tz.iter_local_records(args.dir), db_path)
-    elif args.local:
-        _sqlite_refresh(tz.iter_local_records(os.getcwd()), db_path)
-    else:
-        _sqlite_refresh(tz.iter_all_records(), db_path)
+    with _indexing_lock(db_path):
+        if args.dir:
+            _sqlite_refresh(tz.iter_local_records(args.dir), db_path)
+        elif args.local:
+            _sqlite_refresh(tz.iter_local_records(os.getcwd()), db_path)
+        else:
+            _sqlite_refresh(tz.iter_all_records(), db_path)
 
 
 def cmd_refresh(args) -> None:
@@ -1138,7 +1178,9 @@ def cmd_refresh(args) -> None:
 
         if not args.no_sqlite:
             from trajectoriz._fts import fts_db_path
-            _sqlite_refresh(tz.iter_all_records(), fts_db_path())
+            db_path = fts_db_path()
+            with _indexing_lock(db_path):
+                _sqlite_refresh(tz.iter_all_records(), db_path)
 
         print("Done.")
     else:
@@ -1804,7 +1846,10 @@ def main() -> None:
     # reindex
     p_reindex = sub.add_parser(
         "reindex",
-        help="Incrementally update the SQLite FTS index (recoll is not touched).",
+        help=(
+            "Incrementally update the SQLite FTS index (recoll is not touched). "
+            "Exits 75 without indexing if another reindex or refresh is running."
+        ),
     )
     p_reindex.add_argument(
         "--local", action="store_true",

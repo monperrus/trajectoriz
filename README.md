@@ -50,6 +50,9 @@ stays visible, and a hidden trajectory remains accessible with `show <id>` or `i
 No trajectory file is deleted. Existing full-text indexes are filtered at query time;
 `trajectoriz-cli reindex` also removes their indexed entries.
 
+Only one indexing runs at a time: `trajectoriz-cli reindex` (and the SQLite step of
+`refresh`) exits 75 without doing anything while another one is running.
+
 With `--content`, results are a paginated Markdown table with trajectory ID, agent, date, step number, and a context snippet:
 
 ```

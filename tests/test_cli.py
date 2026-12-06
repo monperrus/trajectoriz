@@ -703,6 +703,44 @@ def test_cmd_reindex_dir_indexes_only_local_records(tmp_path, monkeypatch, capsy
     assert any(m[0].id == "cl-abc" for m in matches)
 
 
+def test_cmd_reindex_refuses_while_another_indexing_runs(tmp_path, monkeypatch, capsys):
+    import fcntl
+
+    import trajectoriz._fts as fts
+
+    db = tmp_path / "fts.db"
+    monkeypatch.setattr(fts, "fts_db_path", lambda cache_dir=None: db)
+    monkeypatch.setattr(cli.tz, "iter_local_records", lambda cwd: pytest.fail("must not scan"))
+
+    # flock locks belong to the open file description: a second open() in this
+    # process conflicts exactly like another process would.
+    with open(cli._index_lock_path(db), "w") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        holder.write("4242\n")
+        holder.flush()
+        with pytest.raises(SystemExit) as exc:
+            cli.cmd_reindex(_reindex_args(dir=str(tmp_path)))
+
+    assert exc.value.code == cli.EXIT_INDEXING_BUSY
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "already running" in captured.err and "4242" in captured.err
+    assert not db.exists()
+
+
+def test_cmd_reindex_runs_again_once_the_other_indexing_ended(tmp_path, monkeypatch, capsys):
+    import trajectoriz._fts as fts
+
+    db = tmp_path / "fts.db"
+    monkeypatch.setattr(fts, "fts_db_path", lambda cache_dir=None: db)
+    monkeypatch.setattr(cli.tz, "iter_local_records", lambda cwd: [])
+
+    cli.cmd_reindex(_reindex_args(dir=str(tmp_path)))
+    cli.cmd_reindex(_reindex_args(dir=str(tmp_path)))  # lock released by the first
+
+    assert capsys.readouterr().out.count("indexed") == 2
+
+
 def test_cmd_reindex_help_registered(monkeypatch, capsys):
     monkeypatch.setattr(cli.sys, "argv", ["trajectoriz-cli", "reindex", "--help"])
     with pytest.raises(SystemExit) as exc:
