@@ -230,7 +230,8 @@ Use `--dir PATH` to expose a different repo's trajectories instead of the curren
 If the mountpoint sits inside a git repo, it's added to that repo's `.gitignore` automatically.
 
 The mount is built for tools that walk and read files: one store scan serves the whole
-directory listing (refreshed every couple of seconds, so new sessions still show up), each
+directory listing (refreshed every couple of seconds, so new sessions still show up, but
+never so often that rescanning takes more than 10% of the time: a scan walks every store), each
 trajectory's ATIF payload is rendered once per open and then served from memory, and a file's
 size is memoized on disk so `ls -l`, `find` and git can stat the whole directory without
 rendering anything. Reading every file in a mount of 30 trajectories takes ~0.1s.

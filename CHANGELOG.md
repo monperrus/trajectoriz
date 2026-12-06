@@ -65,6 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `memory` mount rescans the trajectory stores at most 10% of the time: a listing
+  stays fresh at least 9 scan lengths. Polled every second (file managers, the GNOME
+  volume monitor), a mount used to rescan back to back at half a core or more.
 - `get_cwd_from_trajectory` reads Codex CLI's working directory from
   `session_meta.payload.cwd`; it returned "" for every Codex rollout, so
   `--cwd` filters and extra-folder scans skipped Codex sessions. Cached cwd

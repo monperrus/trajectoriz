@@ -6,6 +6,11 @@ first access. The filesystem is built to survive a coding agent browsing it:
 * The directory listing comes from one scan of the trajectory stores, shared
   by every operation and refreshed at most once per ``listing_ttl`` seconds,
   so a new session still appears without remounting.
+* A scan costs seconds (it walks every store, tens of thousands of files), so
+  the listing also stays fresh long enough that scanning takes at most
+  ``max_scan_duty`` of the daemon's time. Without it, anything listing the
+  directory every second or two (a file manager, the GNOME volume monitor, an
+  agent polling) kept the daemon rescanning back to back, at most of a core.
 * That scan runs in a helper thread and a request waits at most
   ``scan_timeout`` seconds for it, serving the previous listing when the
   deadline passes. A FUSE handler that blocks indefinitely is not a slow
@@ -40,6 +45,7 @@ from . import atif as atif_mod
 DEFAULT_LISTING_TTL = 2.0                       # seconds
 DEFAULT_CACHE_BYTES = 256 * 1024 * 1024         # rendered payloads held in memory
 DEFAULT_SCAN_TIMEOUT = 10.0                     # longest a request waits on a scan
+DEFAULT_MAX_SCAN_DUTY = 0.1                     # share of time spent rescanning, at most
 _MISS_REFRESH_AGE = 1.0                         # rescan on ENOENT at most this often
 
 README_NAME = "README.md"
@@ -108,11 +114,16 @@ class MemoryFS(fuse.Operations):
         listing_ttl: float = DEFAULT_LISTING_TTL,
         cache_bytes: int = DEFAULT_CACHE_BYTES,
         scan_timeout: float = DEFAULT_SCAN_TIMEOUT,
+        max_scan_duty: float = DEFAULT_MAX_SCAN_DUTY,
     ):
+        if not 0 < max_scan_duty <= 1:
+            raise ValueError(f"max_scan_duty must be in (0, 1], got {max_scan_duty}")
         self.repo_root = repo_root
         self.listing_ttl = listing_ttl
         self.cache_bytes = cache_bytes
         self.scan_timeout = scan_timeout
+        self.max_scan_duty = max_scan_duty
+        self._scan_seconds = 0.0            # wall time of the last scan
         self._mount_time = time.time()
         self._lock = threading.Condition()  # guards the caches below
         self._scanning = False              # a scan thread is in flight
@@ -133,13 +144,17 @@ class MemoryFS(fuse.Operations):
         with self._lock:
             if self._listing is None:
                 return None
-            if time.monotonic() - self._listing_at > max_age:
+            # Rest at least (1/duty - 1) scan lengths between two scans, so
+            # scanning takes no more than max_scan_duty of the time.
+            backoff = self._scan_seconds * (1 / self.max_scan_duty - 1)
+            if time.monotonic() - self._listing_at > max(max_age, backoff):
                 return None
             return self._listing
 
     def _scan(self) -> None:
         """Rescan the stores and publish the result. Runs off the request path."""
         scanned: dict[str, tz.TrajectoryRecord] | None = None
+        started = time.monotonic()
         try:
             scanned = {
                 _filename_for(rec): rec
@@ -153,6 +168,7 @@ class MemoryFS(fuse.Operations):
             if scanned is not None:
                 self._listing = scanned
                 self._listing_at = time.monotonic()
+                self._scan_seconds = self._listing_at - started
                 self._scans += 1
             self._scanning = False
             self._lock.notify_all()

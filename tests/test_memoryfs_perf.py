@@ -110,7 +110,7 @@ def test_read_returns_the_whole_payload_across_chunks(repo):
 
 def test_stale_listing_is_refreshed_so_new_sessions_appear(repo, tmp_path):
     repo_root, _ = repo
-    fs = MemoryFS(repo_root, listing_ttl=0.0)  # always stale
+    fs = MemoryFS(repo_root, listing_ttl=0.0, max_scan_duty=1.0)  # always stale, no back-off
     assert len(_sessions(fs)) == 2
 
     project_dir = claude_project_dir(repo_root, claude_dir=tmp_path / ".claude")
@@ -182,3 +182,52 @@ def test_readme_is_served_without_scanning_the_stores(repo):
     _read_all(fs, "README.md")
 
     assert scans["n"] == 0, "the README needs no store scan"
+
+
+def _slow_scans(monkeypatch, scans, seconds: float):
+    """Make every store scan take `seconds` of wall time."""
+    import time
+
+    counting = tz.iter_local_records
+
+    def slow(cwd):
+        time.sleep(seconds)
+        return counting(cwd)
+
+    monkeypatch.setattr(tz, "iter_local_records", slow)
+
+
+def test_an_expensive_scan_is_not_repeated_back_to_back(repo, monkeypatch):
+    """A client listing the directory every second used to keep the daemon
+    rescanning nonstop: a real scan (~2 s) outlasts the 2 s listing TTL."""
+    import time
+
+    repo_root, scans = repo
+    _slow_scans(monkeypatch, scans, 0.05)
+    fs = MemoryFS(repo_root, listing_ttl=0.0, max_scan_duty=0.1)
+    fs.readdir("/", None)
+    assert scans["n"] == 1
+
+    deadline = time.monotonic() + 0.3      # well inside 0.05 s * (1/0.1 - 1)
+    while time.monotonic() < deadline:
+        fs.readdir("/", None)
+        with pytest.raises(fuse.FuseOSError):
+            fs.getattr("/nope.atif.json")  # a miss must not force a rescan either
+    assert scans["n"] == 1
+
+    time.sleep(0.5)
+    fs.readdir("/", None)
+    assert scans["n"] == 2, "past the back-off the listing is refreshed again"
+
+
+def test_scanning_takes_at_most_its_duty_share_under_constant_polling(repo, monkeypatch):
+    import time
+
+    repo_root, scans = repo
+    _slow_scans(monkeypatch, scans, 0.02)
+    fs = MemoryFS(repo_root, listing_ttl=0.0, max_scan_duty=0.25)
+    start = time.monotonic()
+    while time.monotonic() - start < 1.0:
+        fs.readdir("/", None)
+    # Unbounded, 1 s of polling runs ~50 scans of 20 ms; a 25 % duty allows ~13.
+    assert 2 <= scans["n"] <= 15, scans["n"]
