@@ -631,9 +631,9 @@ def cmd_search(args) -> None:
         try:
             matches = backend.search(source, terms)
         except Exception as exc:
-            # Covers a missing/corrupt index (NotImplementedError) as well as
-            # transient failures like sqlite3.OperationalError("database is
-            # locked") while `refresh` is rebuilding it concurrently.
+            # Covers a missing/corrupt index (NotImplementedError) and any
+            # other sqlite error. A concurrent `refresh` does not block it:
+            # the index is in WAL mode.
             print(f"sqlite: {exc}\nsqlite: falling back to grep.", file=sys.stderr)
             matches = GrepBackend().search(source, terms)
         _render_search_matches(args, matches)

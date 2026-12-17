@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Searches no longer fail with "database is locked" while `refresh` or `reindex`
+  writes the FTS index: the index runs in SQLite's WAL mode, and indexing commits
+  every 200 trajectories, so another writer waits for one batch, not a whole pass.
+
 ### Added
 
 - `memory_exclude` in `~/.config/trajectoriz.yaml` lists extra folders that the memory

@@ -12,6 +12,10 @@ import trajectoriz as tz
 # How long build_index waits for a concurrent writer to commit.
 WRITER_WAIT_SECONDS = 600.0
 
+# build_index commits after this many changed trajectories, so another writer
+# (a purge, a second refresh) waits for one batch, never for a whole refresh.
+COMMIT_EVERY = 200
+
 TrajRecord = tz.TrajectoryRecord
 
 _FTS_DB_NAME = "fts.db"
@@ -22,6 +26,10 @@ def fts_db_path(cache_dir: Path | None = None) -> Path:
 
 
 def _init_schema(conn: sqlite3.Connection) -> None:
+    # WAL: searches read the last commit while a refresh writes, instead of
+    # failing with "database is locked" whenever the writer holds its
+    # exclusive lock (cache spill, commit). Persistent, stored in the file.
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS records (
             traj_id      TEXT PRIMARY KEY,
@@ -117,7 +125,7 @@ def build_index(
     conn = sqlite3.connect(str(path), timeout=WRITER_WAIT_SECONDS)
     try:
         _init_schema(conn)
-        indexed = skipped = 0
+        indexed = skipped = pending = 0
         for rec in records_iter:
             if tz.is_noisy_test_record(rec):
                 # Delete rather than merely skip: records hidden after an
@@ -125,17 +133,24 @@ def build_index(
                 conn.execute("DELETE FROM steps_fts WHERE traj_id = ?", (rec.id,))
                 conn.execute("DELETE FROM records WHERE traj_id = ?", (rec.id,))
                 skipped += 1
-                continue
-            mtime = _source_mtime(rec)
-            if not force and mtime != 0.0:
-                row = conn.execute(
-                    "SELECT source_mtime FROM records WHERE traj_id = ?", (rec.id,)
-                ).fetchone()
+                pending += 1
+            else:
+                mtime = _source_mtime(rec)
+                row = None
+                if not force and mtime != 0.0:
+                    row = conn.execute(
+                        "SELECT source_mtime FROM records WHERE traj_id = ?", (rec.id,)
+                    ).fetchone()
                 if row is not None and row[0] == mtime:
                     skipped += 1
-                    continue
-            _index_one(conn, rec)
-            indexed += 1
+                else:
+                    _index_one(conn, rec)
+                    indexed += 1
+                    pending += 1
+            # Commit before pulling the next record from the iterator.
+            if pending >= COMMIT_EVERY:
+                conn.commit()
+                pending = 0
         conn.commit()
         return indexed, skipped
     finally:

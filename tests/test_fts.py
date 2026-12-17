@@ -346,3 +346,62 @@ def test_build_index_still_fails_past_the_wait(tmp_path, monkeypatch):
             build_index([_one_record(tmp_path)], db_path=db)
     finally:
         timer.join()
+
+
+def _records(tmp_path, n):
+    out = []
+    for i in range(n):
+        f = tmp_path / f"r{i}.jsonl"
+        _write_claude_traj(f, f"task {i}", f"batchword content {i}")
+        out.append(tz.TrajectoryRecord(f"cl-r{i}", "claude", "2024-03-01T10:00:00Z", f"task {i}", f))
+    return out
+
+
+def test_search_is_not_blocked_by_a_writer(tmp_path):
+    """A refresh holding the write lock (spilling its cache, committing) must
+    not make searches fail: the index runs in WAL mode."""
+    import sqlite3
+
+    db = tmp_path / "fts.db"
+    build_index(_records(tmp_path, 2), db_path=db)
+    writer = sqlite3.connect(str(db), timeout=0)
+    try:
+        writer.execute("BEGIN EXCLUSIVE")
+        writer.execute("DELETE FROM records")
+        reader = sqlite3.connect(str(db), timeout=0)
+        try:
+            assert reader.execute("SELECT count(*) FROM records").fetchone()[0] == 2
+        finally:
+            reader.close()
+        assert len(search_fts([["batchword"]], db_path=db)) == 2
+    finally:
+        writer.rollback()
+        writer.close()
+
+
+def test_build_index_commits_in_batches(tmp_path, monkeypatch):
+    """A long refresh commits as it goes, so other writers (a purge) wait at
+    most one batch, and searches see progress."""
+    import sqlite3
+
+    import trajectoriz._fts as fts
+
+    monkeypatch.setattr(fts, "COMMIT_EVERY", 2)
+    db = tmp_path / "fts.db"
+    build_index([], db_path=db)
+    seen = []
+
+    def records():
+        for i, rec in enumerate(_records(tmp_path, 5)):
+            if i == 4:
+                other = sqlite3.connect(str(db), timeout=0)
+                try:
+                    seen.append(other.execute("SELECT count(*) FROM records").fetchone()[0])
+                    other.execute("DELETE FROM records WHERE traj_id = 'cl-r0'")
+                    other.commit()
+                finally:
+                    other.close()
+            yield rec
+
+    assert build_index(records(), db_path=db) == (5, 0)
+    assert seen == [4]
