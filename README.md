@@ -53,6 +53,13 @@ No trajectory file is deleted. Existing full-text indexes are filtered at query 
 Only one indexing runs at a time: `trajectoriz-cli reindex` (and the SQLite step of
 `refresh`) exits 75 without doing anything while another one is running.
 
+To erase a session's text from the index, for example after a secret leaked into it, redact or
+delete the session file, then run `trajectoriz-cli reindex --purge ID...`. A plain `reindex`
+replaces the entries, but the old words stay in the index file until SQLite merges them away;
+`--purge` merges at once, also drops the session's cached parse, and indexes what is left of the
+session. It exits 2 on an unknown ID, and 75 if a reader kept old pages in the `-wal` file (run it
+again). The recoll index is not covered.
+
 With `--content`, results are a paginated Markdown table with trajectory ID, agent, date, step number, and a context snippet:
 
 ```

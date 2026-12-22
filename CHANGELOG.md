@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `reindex --purge ID...` erases sessions' old text from the FTS index file and the
+  parse cache, for a session that held a leaked secret. FTS5's `secure-delete` option,
+  far too slow on a big index, is switched off when found on.
 - `memory_exclude` in `~/.config/trajectoriz.yaml` lists extra folders that the memory
   mount and `reindex --dir`/`--local` skip without walking them; the global `reindex`,
   `refresh` and `search` still cover them.

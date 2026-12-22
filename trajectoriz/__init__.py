@@ -1271,6 +1271,18 @@ def _cache_dir(cache_dir=None) -> Path:
     return d
 
 
+def drop_cached_parse(agent: str, path: Path, cache_dir=None) -> int:
+    """Delete the cached parses of a trajectory file, of every parser revision."""
+    prefixes = [""] + [f"r{n}:" for n in range(PARSER_REVISION + 1)]
+    dropped = 0
+    for key in (f"{prefix}{agent}:{path}" for prefix in prefixes):
+        cpath = _cache_dir(cache_dir) / f"{hashlib.sha256(key.encode()).hexdigest()}.pkl"
+        if cpath.exists():
+            cpath.unlink()
+            dropped += 1
+    return dropped
+
+
 def _cached_parse(cache_key: str, mtime: float, parse_fn, cache_dir=None) -> ParsedTrajectory:
     """Return parse_fn(), using an mtime-keyed pickle cache to avoid re-parsing.
 

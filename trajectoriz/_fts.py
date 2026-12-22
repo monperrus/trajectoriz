@@ -57,6 +57,13 @@ def _init_schema(conn: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS step_ranges_traj ON step_ranges (traj_id);
     """)
+    # Overwrite the freed pages, so a deleted step's text does not stay in the file.
+    conn.execute("PRAGMA secure_delete=ON")
+    # FTS5's own secure-delete looks every deleted word up in the whole index:
+    # seconds per trajectory on a big one. purge() is the way to erase a session.
+    if conn.execute("SELECT 1 FROM steps_fts_config WHERE k = 'secure-delete' AND v <> 0").fetchone():
+        conn.execute("INSERT INTO steps_fts (steps_fts, rank) VALUES ('secure-delete', 0)")
+        conn.commit()
     if conn.execute("PRAGMA user_version").fetchone()[0] < _SCHEMA_VERSION or _has_untracked_steps(conn):
         _rebuild_step_ranges(conn)
 
@@ -228,6 +235,52 @@ def build_index(
                 pending = 0
         conn.commit()
         return indexed, skipped
+    finally:
+        conn.close()
+
+
+def resolve_indexed(target: str, db_path: Path | None = None) -> TrajRecord | None:
+    """The indexed record with this ID or unique ID prefix, even if its source is gone."""
+    path = db_path or fts_db_path()
+    if not path.exists():
+        return None
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT traj_id, agent, timestamp, first_msg, source_json FROM records"
+            " WHERE substr(traj_id, 1, ?) = ? ORDER BY traj_id <> ? LIMIT 2",
+            (len(target), target, target),
+        ).fetchall()
+    finally:
+        conn.close()
+    if not rows or (rows[0][0] != target and len(rows) > 1):
+        return None
+    traj_id, agent, timestamp, first_msg, source = rows[0]
+    return TrajRecord(traj_id, agent, timestamp, first_msg, source_from_json(source))
+
+
+def purge(
+    traj_ids: Iterable[str], fresh: Iterable[TrajRecord] = (), db_path: Path | None = None
+) -> bool:
+    """Erase trajectories from the index file, then index the fresh records again.
+
+    An ordinary delete leaves the words in older index segments until FTS5
+    happens to merge them, and so did each earlier reindexing of a growing
+    session. Merging everything into one segment ('optimize') drops them all.
+
+    Returns False if another connection kept old pages in the -wal file.
+    """
+    conn = sqlite3.connect(str(db_path or fts_db_path()), timeout=WRITER_WAIT_SECONDS)
+    try:
+        _init_schema(conn)
+        for traj_id in traj_ids:
+            _delete_steps(conn, traj_id)
+            conn.execute("DELETE FROM records WHERE traj_id = ?", (traj_id,))
+        for rec in fresh:
+            _index_one(conn, rec)
+        conn.execute("INSERT INTO steps_fts (steps_fts) VALUES ('optimize')")
+        conn.commit()
+        return conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
     finally:
         conn.close()
 

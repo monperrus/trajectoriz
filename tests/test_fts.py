@@ -519,3 +519,109 @@ def test_rows_appended_by_an_older_version_are_tracked(tmp_path):
     rows, covered = _step_ids(db)
     assert rows == covered
     assert search_fts([["oldwriter"]], db_path=db) == []
+
+
+# ── reindex --purge ───────────────────────────────────────────────────────────
+
+SECRET = "zq7secretzq7value"
+
+
+def _files_with(folder, word):
+    """Names of the files under folder that hold word."""
+    return {p.name for p in folder.rglob("*") if p.is_file() and word.encode() in p.read_bytes()}
+
+
+def _leaky_index(tmp_path, monkeypatch):
+    """Two sessions, one with SECRET, indexed twice as it grew, under a fake HOME."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    project = tmp_path / "home/.claude/projects/p"
+    project.mkdir(parents=True)
+    leaky, other = project / "leaky.jsonl", project / "other.jsonl"
+    _write_claude_traj(leaky, "leaky task", f"token {SECRET}")
+    _write_claude_traj(other, "other task", "batchword stays")
+    db = fts_db_path()
+    build_index(tz.iter_all_records(), db_path=db)
+    _write_claude_traj(leaky, "leaky task", f"token {SECRET} and more")
+    build_index(tz.iter_all_records(), db_path=db, force=True)
+    ids = {r.source.name: r.id for r in tz.iter_all_records()}
+    return db, leaky, ids["leaky.jsonl"]
+
+
+def _purge(*ids):
+    from types import SimpleNamespace
+
+    from trajectoriz import cli
+
+    cli.cmd_reindex(SimpleNamespace(purge=list(ids), dir=None, local=False))
+
+
+@pytest.mark.parametrize("redact", [True, False])
+def test_purge_erases_the_secret_from_every_cache_file(tmp_path, monkeypatch, capsys, redact):
+    db, leaky, traj_id = _leaky_index(tmp_path, monkeypatch)
+    if redact:
+        _write_claude_traj(leaky, "leaky task", "token REDACTED")
+    else:
+        leaky.unlink()
+    before = _files_with(db.parent, SECRET)
+    assert before & {"fts.db", "fts.db-wal"}
+    assert any(name.endswith(".pkl") for name in before)
+    _purge(traj_id)
+    assert _files_with(db.parent, SECRET) == set()
+    assert len(search_fts([["REDACTED"]], db_path=db)) == int(redact)
+    assert len(search_fts([["batchword"]], db_path=db)) == 1
+    rows, covered = _step_ids(db)
+    assert rows == covered
+    assert ("indexed again" if redact else "source gone") in capsys.readouterr().out
+
+
+def test_a_plain_reindex_leaves_the_secret_behind(tmp_path, monkeypatch):
+    """The known negative: without --purge, the words survive in the file."""
+    import sqlite3
+
+    db, leaky, _ = _leaky_index(tmp_path, monkeypatch)
+    _write_claude_traj(leaky, "leaky task", "token REDACTED")
+    build_index(tz.iter_all_records(), db_path=db, force=True)
+    conn = sqlite3.connect(str(db))
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    assert "fts.db" in _files_with(db.parent, SECRET)
+
+
+def test_purge_of_an_unknown_id_changes_nothing(tmp_path, monkeypatch):
+    db, _, traj_id = _leaky_index(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        _purge(traj_id, "cl-unknown")
+    assert exc.value.code == 2
+    assert len(search_fts([[SECRET]], db_path=db)) == 1
+
+
+def test_purge_reports_a_reader_holding_the_wal(tmp_path, monkeypatch):
+    import sqlite3
+
+    import trajectoriz._fts as fts
+
+    db, leaky, traj_id = _leaky_index(tmp_path, monkeypatch)
+    leaky.unlink()
+    monkeypatch.setattr(fts, "WRITER_WAIT_SECONDS", 0.2)
+    reader = sqlite3.connect(str(db))
+    try:
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM records").fetchone()
+        with pytest.raises(SystemExit) as exc:
+            _purge(traj_id)
+        assert exc.value.code == 75
+    finally:
+        reader.close()
+
+
+def test_secure_delete_is_switched_off(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "fts.db"
+    build_index(_records(tmp_path, 1), db_path=db)
+    conn = sqlite3.connect(str(db))
+    conn.execute("INSERT INTO steps_fts (steps_fts, rank) VALUES ('secure-delete', 1)")
+    conn.commit()
+    build_index([], db_path=db)
+    assert conn.execute("SELECT v FROM steps_fts_config WHERE k = 'secure-delete'").fetchone() == (0,)
+    conn.close()

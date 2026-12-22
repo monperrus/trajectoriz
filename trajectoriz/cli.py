@@ -1125,11 +1125,43 @@ def _sqlite_refresh(records, db_path, stream=None) -> None:
     print(f"sqlite: {indexed} indexed, {skipped} skipped (up to date)", file=stream)
 
 
+def _purge_from_index(targets: list[str], db_path: Path) -> None:
+    """Erase the given sessions from the FTS index and the parse cache."""
+    from trajectoriz._fts import purge, resolve_indexed
+
+    found = {t: resolve_indexed(t, db_path) for t in targets}
+    unknown = [t for t, rec in found.items() if rec is None]
+    if unknown:
+        print(f"trajectoriz: not in the index, or an ambiguous prefix: {', '.join(unknown)}; "
+              "nothing purged.", file=sys.stderr)
+        sys.exit(2)
+    old = {rec.id: rec for rec in found.values() if rec is not None}
+    for rec in old.values():
+        if isinstance(rec.source, Path):
+            tz.drop_cached_parse(rec.agent, rec.source)
+    # The indexed first message is as old as the index: read the sources again.
+    fresh: dict[str, TrajRecord] = {}
+    if any(not isinstance(rec.source, Path) or rec.source.exists() for rec in old.values()):
+        fresh = {r.id: r for r in tz.iter_all_records() if r.id in old and not tz.is_noisy_test_record(r)}
+    clean = purge(old, fresh.values(), db_path)
+    for traj_id in old:
+        print(f"purged {traj_id}: "
+              + ("indexed again from its current source" if traj_id in fresh else "source gone, removed"))
+    if not clean:
+        print(f"trajectoriz: another process is reading the index: old pages remain in {db_path}-wal; "
+              "purge again.", file=sys.stderr)
+        sys.exit(EXIT_INDEXING_BUSY)
+
+
 def cmd_reindex(args) -> None:
     """Incrementally update the SQLite FTS index (recoll is intentionally left out)."""
     from trajectoriz._fts import fts_db_path
 
     db_path = fts_db_path()
+    if getattr(args, "purge", None):
+        with _indexing_lock(db_path):
+            _purge_from_index(args.purge, db_path)
+        return
     # A scoped reindex runs at every agent start: it skips the archives under
     # memory_exclude, which the global reindex still covers.
     skip = tz.memory_excluded_folders()
@@ -1861,6 +1893,12 @@ def main() -> None:
     p_reindex.add_argument(
         "--dir", metavar="PATH",
         help="Only index trajectories of this directory.",
+    )
+    p_reindex.add_argument(
+        "--purge", nargs="+", metavar="ID",
+        help="Erase these sessions' old text (a leaked secret) from the index file and the "
+             "parse cache, then index only them again from their current source. Redact or "
+             "delete the source first. Merges the whole index, which takes minutes on a big one.",
     )
     p_reindex.set_defaults(func=cmd_reindex)
 
