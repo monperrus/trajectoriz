@@ -20,6 +20,9 @@ TrajRecord = tz.TrajectoryRecord
 
 _FTS_DB_NAME = "fts.db"
 
+# PRAGMA user_version of an index whose step_ranges covers all of steps_fts.
+_SCHEMA_VERSION = 1
+
 
 def fts_db_path(cache_dir: Path | None = None) -> Path:
     return tz._cache_dir(cache_dir) / _FTS_DB_NAME
@@ -46,7 +49,73 @@ def _init_schema(conn: sqlite3.Connection) -> None:
             step_id  UNINDEXED,
             tokenize = 'unicode61'
         );
+
+        CREATE TABLE IF NOT EXISTS step_ranges (
+            first_rowid INTEGER PRIMARY KEY,
+            last_rowid  INTEGER NOT NULL,
+            traj_id     TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS step_ranges_traj ON step_ranges (traj_id);
     """)
+    if conn.execute("PRAGMA user_version").fetchone()[0] < _SCHEMA_VERSION or _has_untracked_steps(conn):
+        _rebuild_step_ranges(conn)
+
+
+def _last_tracked_rowid(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT last_rowid FROM step_ranges ORDER BY first_rowid DESC LIMIT 1").fetchone()
+    return row[0] if row else 0
+
+
+def _last_rowid(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT coalesce(max(rowid), 0) FROM steps_fts").fetchone()[0]
+
+
+def _has_untracked_steps(conn: sqlite3.Connection) -> bool:
+    """True if a trajectoriz older than step_ranges appended rows (another venv)."""
+    return _last_rowid(conn) > _last_tracked_rowid(conn)
+
+
+def _rebuild_step_ranges(conn: sqlite3.Connection) -> None:
+    """Fill step_ranges from steps_fts: one full scan, once per index."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DELETE FROM step_ranges")
+        ranges: list[tuple[int, int, str]] = []
+        first = last = 0
+        current: str | None = None
+        for rowid, traj_id in conn.execute("SELECT rowid, traj_id FROM steps_fts ORDER BY rowid"):
+            if traj_id != current:
+                if current is not None:
+                    ranges.append((first, last, current))
+                first, current = rowid, traj_id
+            last = rowid
+        if current is not None:
+            ranges.append((first, last, current))
+        conn.executemany("INSERT INTO step_ranges VALUES (?, ?, ?)", ranges)
+        conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _delete_steps(conn: sqlite3.Connection, traj_id: str) -> None:
+    """Delete a trajectory's steps by rowid.
+
+    steps_fts.traj_id is UNINDEXED (an FTS5 table has no other lookup than
+    MATCH and rowid), so filtering on it alone reads the whole index. It stays
+    in the WHERE clause to never delete another trajectory's rows.
+    """
+    ranges = conn.execute(
+        "SELECT first_rowid, last_rowid FROM step_ranges WHERE traj_id = ?", (traj_id,)
+    ).fetchall()
+    for first, last in ranges:
+        conn.execute(
+            "DELETE FROM steps_fts WHERE rowid BETWEEN ? AND ? AND traj_id = ?",
+            (first, last, traj_id),
+        )
+    if ranges:
+        conn.execute("DELETE FROM step_ranges WHERE traj_id = ?", (traj_id,))
 
 
 def _source_to_json(source: object) -> str:
@@ -76,18 +145,24 @@ def _index_one(conn: sqlite3.Connection, rec: TrajRecord) -> int:
     if traj is None:
         return 0
 
-    conn.execute("DELETE FROM steps_fts WHERE traj_id = ?", (rec.id,))
+    _delete_steps(conn, rec.id)
 
-    rows: list[tuple[str, str, int]] = []
+    # Past step_ranges too: another program (a purge) may have deleted the last
+    # rows of steps_fts, whose rowids must not be reused under a stale range.
+    first = 1 + max(_last_rowid(conn), _last_tracked_rowid(conn))
+    rows: list[tuple[int, str, str, int]] = []
     for step in traj.steps:
         text = "\n".join(_step_blobs(step)).strip()
         if text:
-            rows.append((text, rec.id, step["step_id"]))
+            rows.append((first + len(rows), text, rec.id, step["step_id"]))
 
     if rows:
         conn.executemany(
-            "INSERT INTO steps_fts (content, traj_id, step_id) VALUES (?, ?, ?)",
+            "INSERT INTO steps_fts (rowid, content, traj_id, step_id) VALUES (?, ?, ?, ?)",
             rows,
+        )
+        conn.execute(
+            "INSERT INTO step_ranges VALUES (?, ?, ?)", (first, first + len(rows) - 1, rec.id)
         )
 
     conn.execute(
@@ -130,7 +205,7 @@ def build_index(
             if tz.is_noisy_test_record(rec):
                 # Delete rather than merely skip: records hidden after an
                 # earlier run must disappear from subsequent searches too.
-                conn.execute("DELETE FROM steps_fts WHERE traj_id = ?", (rec.id,))
+                _delete_steps(conn, rec.id)
                 conn.execute("DELETE FROM records WHERE traj_id = ?", (rec.id,))
                 skipped += 1
                 pending += 1

@@ -405,3 +405,117 @@ def test_build_index_commits_in_batches(tmp_path, monkeypatch):
 
     assert build_index(records(), db_path=db) == (5, 0)
     assert seen == [4]
+
+
+def _step_ids(db):
+    """Rows of steps_fts per trajectory, and the rows step_ranges accounts for."""
+    import sqlite3
+
+    conn = sqlite3.connect(str(db))
+    try:
+        rows = conn.execute("SELECT rowid, traj_id FROM steps_fts ORDER BY rowid").fetchall()
+        covered = [
+            (rowid, traj_id)
+            for first, last, traj_id in conn.execute("SELECT * FROM step_ranges ORDER BY first_rowid")
+            for rowid in range(first, last + 1)
+        ]
+        return rows, covered
+    finally:
+        conn.close()
+
+
+def test_reindexing_never_scans_the_whole_index(tmp_path, monkeypatch):
+    """steps_fts.traj_id is UNINDEXED: a statement filtering on it without a
+    rowid reads the whole index, once per changed trajectory."""
+    import sqlite3
+
+    import trajectoriz._fts as fts
+
+    db = tmp_path / "fts.db"
+    records = _records(tmp_path, 3)
+    build_index(records, db_path=db)
+    statements = []
+    connect = sqlite3.connect
+
+    def traced(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(fts.sqlite3, "connect", traced)
+    build_index(records, db_path=db, force=True)
+    deletes = [s for s in statements if s.startswith("DELETE FROM steps_fts")]
+    assert len(deletes) == 3
+    assert all("rowid BETWEEN" in s for s in deletes)
+    assert not [s for s in statements if s.startswith("SELECT rowid, traj_id FROM steps_fts")]
+
+
+def test_reindexing_replaces_only_the_changed_trajectory(tmp_path):
+    db = tmp_path / "fts.db"
+    records = _records(tmp_path, 3)
+    build_index(records, db_path=db)
+    before, _ = _step_ids(db)
+    _write_claude_traj(records[1].source, "task 1", "replacedword content")
+    assert build_index([records[1]], db_path=db, force=True) == (1, 0)
+    rows, covered = _step_ids(db)
+    assert rows == covered
+    assert sorted(t for _, t in rows) == sorted(t for _, t in before)
+    assert [m[0].id for m in search_fts([["replacedword"]], db_path=db)] == ["cl-r1"]
+    assert len(search_fts([["batchword"]], db_path=db)) == 2
+
+
+def test_an_index_without_step_ranges_is_migrated(tmp_path):
+    """An index built before step_ranges, with one trajectory's rows split."""
+    import sqlite3
+
+    db = tmp_path / "fts.db"
+    records = _records(tmp_path, 3)
+    build_index(records, db_path=db)
+    conn = sqlite3.connect(str(db))
+    conn.execute("DROP TABLE step_ranges")
+    conn.execute("PRAGMA user_version = 0")
+    conn.execute("INSERT INTO steps_fts (content, traj_id, step_id) VALUES ('strayword', 'cl-r0', 9)")
+    conn.commit()
+    conn.close()
+    build_index([], db_path=db)
+    rows, covered = _step_ids(db)
+    assert rows == covered
+    assert len(search_fts([["strayword"]], db_path=db)) == 1
+    build_index([records[0]], db_path=db, force=True)
+    rows, covered = _step_ids(db)
+    assert rows == covered
+    assert search_fts([["strayword"]], db_path=db) == []
+    assert len(search_fts([["batchword"]], db_path=db)) == 3
+
+
+def test_rows_purged_by_another_program_do_not_break_reindexing(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "fts.db"
+    records = _records(tmp_path, 3)
+    build_index(records, db_path=db)
+    conn = sqlite3.connect(str(db))
+    conn.execute("DELETE FROM steps_fts WHERE traj_id = 'cl-r2'")
+    conn.commit()
+    conn.close()
+    assert build_index(records[:2], db_path=db, force=True) == (2, 0)
+    assert build_index(records, db_path=db, force=True) == (3, 0)
+    rows, covered = _step_ids(db)
+    assert rows == covered
+    assert len(search_fts([["batchword"]], db_path=db)) == 3
+
+
+def test_rows_appended_by_an_older_version_are_tracked(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "fts.db"
+    records = _records(tmp_path, 2)
+    build_index(records, db_path=db)
+    conn = sqlite3.connect(str(db))
+    conn.execute("INSERT INTO steps_fts (content, traj_id, step_id) VALUES ('oldwriter', 'cl-r1', 9)")
+    conn.commit()
+    conn.close()
+    build_index([records[1]], db_path=db, force=True)
+    rows, covered = _step_ids(db)
+    assert rows == covered
+    assert search_fts([["oldwriter"]], db_path=db) == []
