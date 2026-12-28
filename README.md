@@ -146,7 +146,10 @@ skips them; a host without nmcli scans the keyring only.
 
 agent_probe logs keep every tool output whole, while the model may have seen only a
 truncated version. When the session's sent conversation (`<model>/<id>_messages.json`) is on
-disk, a secret absent from it is reported under `not_sent`, not as a leak. A router model
+disk, a secret absent from it is reported under `not_sent`, not as a leak. For a mirrored log that
+file is looked for in `~/.local/share/agent_probe/` and in
+`~/.local/state/trajectoriz/sent-messages/<host>/<model>/`. It counts only when it is whole: no
+compaction, and as many tool results as the log. A router model
 (`best-effort-*`) is resolved to the backends that served a request after the secret appeared,
 one leak row each (e.g. `k3` via `kimi-k3-completions.py`).
 

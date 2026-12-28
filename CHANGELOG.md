@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `secrets`: a secret cut from a tool output before it was sent is no longer a leak when the log is
+  a mirrored copy: the sent conversation is also looked for in `~/.local/share/agent_probe/` and
+  `~/.local/state/trajectoriz/sent-messages/<host>/`.
+- `secrets`: a sent conversation that was compacted, or lacks tool results the log has, no longer
+  hides a leak.
 - `refresh` and `reindex` no longer read the whole FTS index once per changed
   trajectory: its rows are deleted by rowid, found in the new `step_ranges` table
   (filled once, on the first indexing with this version).

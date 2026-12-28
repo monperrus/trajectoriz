@@ -37,6 +37,13 @@ DEFAULT_LOCAL_COPY_DIRS = (
     Path.home() / ".local" / "state" / "trajectoriz" / "tool-outputs",
 )
 
+# Where the sent conversation of a mirrored agent_probe log may be: this host's own store, and the
+# files fetched from other hosts, `<host>/<model>/<id>_messages.json`.
+SENT_MESSAGE_DIRS = (
+    Path.home() / ".local" / "share" / "agent_probe",
+    Path.home() / ".local" / "state" / "trajectoriz" / "sent-messages",
+)
+
 # SQLite stores that back sessions with no trajectory file of their own.
 _STORE_DBS = (
     Path.home() / ".local" / "share" / "opencode" / "opencode.db",
@@ -587,12 +594,72 @@ def looks_random(value: str) -> bool:
 
 def _agent_probe_messages(path: Path) -> Path | None:
     """The sent conversation of an agent_probe log `<model>/<date>/<HHMMSS>_<id>.jsonl`:
-    `<model>/<id>_messages.json`, when this host kept it (mirrors usually do not)."""
+    `<model>/<id>_messages.json`, next to it or, for a mirrored log, in SENT_MESSAGE_DIRS."""
     _, sep, session_id = path.stem.partition("_")
     if not sep:
         return None
-    sidecar = path.parent.parent / f"{session_id}_messages.json"
-    return sidecar if sidecar.is_file() else None
+    model_dir = path.parent.parent
+    name = f"{session_id}_messages.json"
+    candidates = [model_dir / name]
+    for root in SENT_MESSAGE_DIRS:
+        candidates += [root / model_dir.name / name, *root.glob(f"*/{model_dir.name}/{name}")]
+    return next((c for c in candidates if c.is_file()), None)
+
+
+def _sent_conversation(path: Path) -> str | None:
+    """The whole conversation the model was sent, or None when it is not on disk or not whole.
+
+    The file is rewritten when the history is compacted, and only at the end of a turn: a secret
+    can be absent from it and still have been sent. It is whole when nothing was compacted and it
+    has at least as many tool results as the log.
+    """
+    sidecar = _agent_probe_messages(path)
+    if sidecar is None:
+        return None
+    text = sidecar.read_text(encoding="utf-8", errors="replace")
+    try:
+        messages = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(messages, dict):
+        messages = messages.get("messages")
+    if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+        return None
+    if any(m.get("compacted_summary") for m in messages):
+        return None
+    sent = 0
+    for message in messages:
+        content = message.get("content")
+        blocks = content if isinstance(content, list) else []
+        sent += message.get("role") == "tool"
+        sent += sum(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks)
+    logged = 0
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            if '"tool_result"' not in line and '"compaction"' not in line:
+                continue
+            try:
+                kind = json.loads(line).get("type")
+            except (json.JSONDecodeError, AttributeError):
+                continue
+            if kind == "compaction":
+                return None
+            logged += kind == "tool_result"
+    if sent < logged:
+        return None
+    # The file may escape non-ASCII text and quotes; the decoded messages do not.
+    return text + "\n" + "\n".join(_strings(messages))
+
+
+def _strings(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
 
 
 def _router_backends(path: Path, needle: str) -> list[tuple[str, str]]:
@@ -626,8 +693,8 @@ def _refine_agent_probe(path: Path, needle: str, leaks: list[Leak]) -> tuple[lis
     """Split agent_probe leaks into (sent, not sent) and name a router's real backends."""
     if not leaks or leaks[0].agent != "agent_probe":
         return leaks, []
-    sidecar = _agent_probe_messages(path)
-    if sidecar is not None and needle not in sidecar.read_text(encoding="utf-8", errors="replace"):
+    sent = _sent_conversation(path)
+    if sent is not None and needle not in sent:
         return [], leaks
     backends = _router_backends(path, needle)
     if not backends:

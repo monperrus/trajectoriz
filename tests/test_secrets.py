@@ -583,6 +583,40 @@ def test_agent_probe_without_sidecar_or_router_is_unchanged(tmp_path):
     assert _secrets._refine_agent_probe(log, "SECRETVALUE42", [other]) == ([other], [])
 
 
+CUT = '[{"role": "tool", "content": "x …[omitted] y"}]'
+
+
+@pytest.mark.parametrize("where", ["", "some-host"])
+def test_agent_probe_mirrored_log_finds_the_sent_conversation_elsewhere(tmp_path, monkeypatch, where):
+    log, leak = _probe_session(tmp_path / "mirror", None)
+    root = tmp_path / "sent"
+    monkeypatch.setattr(_secrets, "SENT_MESSAGE_DIRS", (tmp_path / "absent", root))
+    sidecar = root / where / "best-effort-medium" / "abc123_messages.json"
+    sidecar.parent.mkdir(parents=True)
+    sidecar.write_text(CUT)
+    assert _secrets._refine_agent_probe(log, "SECRETVALUE42", [leak]) == ([], [leak])
+    sidecar.write_text(CUT.replace("omitted", "SECRETVALUE42"))
+    assert len(_secrets._refine_agent_probe(log, "SECRETVALUE42", [leak])[0]) == 2
+
+
+@pytest.mark.parametrize("sent", [
+    "[]",  # the tool result is missing: written before the last turn ended
+    "not json",
+    '[{"role": "user", "content": "s", "compacted_summary": true}, {"role": "tool", "content": "x"}]',
+])
+def test_agent_probe_sent_conversation_that_is_not_whole_hides_nothing(tmp_path, sent):
+    log, leak = _probe_session(tmp_path, sent)
+    sent_leaks, not_sent = _secrets._refine_agent_probe(log, "SECRETVALUE42", [leak])
+    assert len(sent_leaks) == 2 and not_sent == []
+
+
+def test_agent_probe_compaction_in_the_log_hides_nothing(tmp_path):
+    log, leak = _probe_session(tmp_path, CUT)
+    with log.open("a") as handle:
+        handle.write(json.dumps({"type": "compaction"}) + "\n")
+    assert len(_secrets._refine_agent_probe(log, "SECRETVALUE42", [leak])[0]) == 2
+
+
 def test_secret_in_a_saved_tool_output_is_a_local_copy_not_a_leak(tmp_path, use_grep):
     outputs = tmp_path / "tool-outputs"
     (outputs / "pellow").mkdir(parents=True)
