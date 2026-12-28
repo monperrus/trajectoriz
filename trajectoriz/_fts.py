@@ -1,6 +1,7 @@
 """SQLite FTS5 index for trajectory full-text search."""
 from __future__ import annotations
 
+import bisect
 import json
 import sqlite3
 import time
@@ -366,6 +367,65 @@ def _fts_quote(term: str) -> str:
     return '"' + term.replace('"', '""') + '"'
 
 
+def _match_query(clauses: list[list[str]]) -> str:
+    """FTS5 MATCH expression: AND within a clause, OR between clauses."""
+    parts = [
+        "(" + " AND ".join(_fts_quote(t) for t in clause) + ")" if len(clause) > 1
+        else _fts_quote(clause[0])
+        for clause in clauses
+    ]
+    return " OR ".join(parts) if parts else '""'
+
+
+def search_sessions(
+    clauses: list[list[str]], limit: int, offset: int = 0, db_path: Path | None = None
+) -> tuple[int, list[tuple[TrajRecord, int, str]]]:
+    """The sessions with a matching step, newest first: (how many, those of the window).
+
+    Each comes as (record, best-ranked matching step, snippet). Matches as search_fts, but
+    reads the text of the window's steps only: a common word matches tens of thousands of
+    steps, whose text is gigabytes. step_ranges gives a step's session from its rowid.
+    """
+    from trajectoriz._search import _make_snippet
+
+    path = db_path or fts_db_path()
+    if not path.exists():
+        raise FileNotFoundError(f"FTS index not found at {path}. Run `trajectoriz-cli refresh` first.")
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        conn.execute("BEGIN")  # one snapshot: a reindex moves rowids
+        ranges = conn.execute(
+            "SELECT first_rowid, last_rowid, traj_id FROM step_ranges ORDER BY first_rowid"
+        ).fetchall()
+        firsts = [r[0] for r in ranges]
+        best: dict[str, int] = {}
+        for (rowid,) in conn.execute(
+            "SELECT rowid FROM steps_fts WHERE steps_fts MATCH ? ORDER BY rank", (_match_query(clauses),)
+        ):
+            i = bisect.bisect_right(firsts, rowid) - 1
+            if i >= 0 and rowid <= ranges[i][1]:
+                best.setdefault(ranges[i][2], rowid)
+        found = []
+        for traj_id, agent, timestamp, first_msg, source in conn.execute(
+            "SELECT traj_id, agent, timestamp, first_msg, source_json FROM records"
+        ):
+            if traj_id in best:
+                rec = TrajRecord(traj_id, agent, timestamp, first_msg, source_from_json(source))
+                if not tz.is_noisy_test_record(rec):
+                    found.append(rec)
+        found.sort(key=lambda rec: rec.timestamp or "", reverse=True)
+        terms = [t for clause in clauses for t in clause]
+        window = []
+        for rec in found[offset : offset + limit]:
+            text, step_id = conn.execute(
+                "SELECT content, step_id FROM steps_fts WHERE rowid = ?", (best[rec.id],)
+            ).fetchone()
+            window.append((rec, int(step_id), _make_snippet(text, terms)))
+        return len(found), window
+    finally:
+        conn.close()
+
+
 def search_fts(
     clauses: list[list[str]],
     db_path: Path | None = None,
@@ -386,13 +446,7 @@ def search_fts(
             f"FTS index not found at {path}. Run `trajectoriz-cli refresh` first."
         )
 
-    # Build FTS5 query: AND within a clause, OR between clauses.
-    clause_parts = [
-        "(" + " AND ".join(_fts_quote(t) for t in clause) + ")" if len(clause) > 1
-        else _fts_quote(clause[0])
-        for clause in clauses
-    ]
-    fts_query = " OR ".join(clause_parts) if clause_parts else '""'
+    fts_query = _match_query(clauses)
     flat = [t for clause in clauses for t in clause]
 
     conn = sqlite3.connect(str(path))

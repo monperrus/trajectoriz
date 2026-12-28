@@ -625,3 +625,51 @@ def test_secure_delete_is_switched_off(tmp_path):
     build_index([], db_path=db)
     assert conn.execute("SELECT v FROM steps_fts_config WHERE k = 'secure-delete'").fetchone() == (0,)
     conn.close()
+
+
+# ── search_sessions ──────────────────────────────────────────────────────────
+
+
+def _sessions_index(tmp_path, db_path, sessions):
+    """Index {name: (timestamp, first message, later messages)}; return the records by name."""
+    records = {}
+    for name, (timestamp, *messages) in sessions.items():
+        path = tmp_path / f"{name}.jsonl"
+        path.write_text("".join(
+            json.dumps({"type": "user", "sessionId": name, "message": {"content": text}}) + "\n"
+            for text in messages
+        ))
+        records[name] = tz.TrajectoryRecord(name, "claude", timestamp, messages[0], path)
+    build_index(records.values(), db_path=db_path)
+    return records
+
+
+def test_search_sessions_agrees_with_search_fts(tmp_path, db_path):
+    from trajectoriz._fts import search_sessions
+
+    _sessions_index(tmp_path, db_path, {
+        "old": ("2026-01-01", "hello", "a marmot and much other text " + "word " * 50, "marmot"),
+        "new": ("2026-03-01", "marmot first", "nothing"),
+        "none": ("2026-02-01", "nothing here"),
+        "noise": ("2026-04-01", "Reply with exactly: ok", "marmot"),
+    })
+    best = {}
+    for rec, step_id, snippet in search_fts([["marmot"]], db_path=db_path):
+        best.setdefault(rec.id, (rec, step_id, snippet))
+    total, found = search_sessions([["marmot"]], 10, db_path=db_path)
+    assert (total, [rec.id for rec, _, _ in found]) == (2, ["new", "old"])
+    assert found == [best["new"], best["old"]]
+
+    assert search_sessions([["marmot"]], 1, 1, db_path=db_path) == (2, [best["old"]])
+    assert search_sessions([["marmot"]], 0, db_path=db_path) == (2, [])
+    assert search_sessions([["absentword"]], 10, db_path=db_path) == (0, [])
+
+
+def test_search_sessions_after_a_session_was_reindexed(tmp_path, db_path):
+    from trajectoriz._fts import search_sessions
+
+    sessions = {"a": ("2026-01-01", "alpha", "marmot"), "b": ("2026-01-02", "beta", "marmot")}
+    records = _sessions_index(tmp_path, db_path, sessions)
+    build_index([records["a"]], db_path=db_path, force=True)
+    assert [r.id for r, _, _ in search_sessions([["marmot"]], 5, db_path=db_path)[1]] == ["b", "a"]
+    assert [r.id for r, _, _ in search_sessions([["alpha"]], 5, db_path=db_path)[1]] == ["a"]

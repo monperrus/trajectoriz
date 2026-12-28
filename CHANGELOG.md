@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `_fts.search_sessions`: the sessions that match, newest first, reading the text of the requested
+  window only. `commit`, in 84,000 steps, no longer takes 1.8 GB of memory.
 - `reindex --purge ID...` erases sessions' old text from the FTS index file and the
   parse cache, for a session that held a leaked secret. FTS5's `secure-delete` option,
   far too slow on a big index, is switched off when found on.
