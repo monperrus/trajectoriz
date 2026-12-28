@@ -673,3 +673,13 @@ def test_search_sessions_after_a_session_was_reindexed(tmp_path, db_path):
     build_index([records["a"]], db_path=db_path, force=True)
     assert [r.id for r, _, _ in search_sessions([["marmot"]], 5, db_path=db_path)[1]] == ["b", "a"]
     assert [r.id for r, _, _ in search_sessions([["alpha"]], 5, db_path=db_path)[1]] == ["a"]
+
+
+def test_search_sessions_dates_the_sessions_from_an_index_alone(tmp_path, db_path):
+    import sqlite3
+
+    _sessions_index(tmp_path, db_path, {"a": ("2026-01-01", "alpha")})
+    conn = sqlite3.connect(db_path)
+    plan = conn.execute("EXPLAIN QUERY PLAN SELECT traj_id, timestamp FROM records").fetchall()
+    conn.close()
+    assert "COVERING INDEX records_date" in plan[0][3]

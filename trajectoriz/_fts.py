@@ -57,6 +57,8 @@ def _init_schema(conn: sqlite3.Connection) -> None:
             traj_id     TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS step_ranges_traj ON step_ranges (traj_id);
+        -- Dates every session without reading its row, which lies between the steps' pages.
+        CREATE INDEX IF NOT EXISTS records_date ON records (traj_id, timestamp);
     """)
     # Overwrite the freed pages, so a deleted step's text does not stay in the file.
     conn.execute("PRAGMA secure_delete=ON")
@@ -385,6 +387,7 @@ def search_sessions(
     Each comes as (record, best-ranked matching step, snippet). Matches as search_fts, but
     reads the text of the window's steps only: a common word matches tens of thousands of
     steps, whose text is gigabytes. step_ranges gives a step's session from its rowid.
+    Sessions that build_index has yet to remove as test noise are not filtered out.
     """
     from trajectoriz._search import _make_snippet
 
@@ -405,21 +408,19 @@ def search_sessions(
             i = bisect.bisect_right(firsts, rowid) - 1
             if i >= 0 and rowid <= ranges[i][1]:
                 best.setdefault(ranges[i][2], rowid)
-        found = []
-        for traj_id, agent, timestamp, first_msg, source in conn.execute(
-            "SELECT traj_id, agent, timestamp, first_msg, source_json FROM records"
-        ):
-            if traj_id in best:
-                rec = TrajRecord(traj_id, agent, timestamp, first_msg, source_from_json(source))
-                if not tz.is_noisy_test_record(rec):
-                    found.append(rec)
-        found.sort(key=lambda rec: rec.timestamp or "", reverse=True)
+        dated = conn.execute("SELECT traj_id, timestamp FROM records") if best else ()
+        found = sorted((row for row in dated if row[0] in best), key=lambda row: row[1], reverse=True)
         terms = [t for clause in clauses for t in clause]
         window = []
-        for rec in found[offset : offset + limit]:
-            text, step_id = conn.execute(
-                "SELECT content, step_id FROM steps_fts WHERE rowid = ?", (best[rec.id],)
+        for traj_id, _ in found[offset : offset + limit]:
+            *fields, source = conn.execute(
+                "SELECT traj_id, agent, timestamp, first_msg, source_json FROM records WHERE traj_id = ?",
+                (traj_id,),
             ).fetchone()
+            text, step_id = conn.execute(
+                "SELECT content, step_id FROM steps_fts WHERE rowid = ?", (best[traj_id],)
+            ).fetchone()
+            rec = TrajRecord(*fields, source_from_json(source))
             window.append((rec, int(step_id), _make_snippet(text, terms)))
         return len(found), window
     finally:
