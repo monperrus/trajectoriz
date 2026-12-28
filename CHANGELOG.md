@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Parsing a Claude session keeps only the fields it reads: 280 MiB instead of 667 for a 205 MB session.
 - Reading a session with a huge line no longer takes gigabytes of memory (2.1 GiB for a 203 MB tool
   output): a line over 40 MiB is skipped, the rest of the session is read.
 - `secrets`: a secret cut from a tool output before it was sent is no longer a leak when the log is

@@ -931,3 +931,17 @@ def test_a_line_over_the_limit_is_skipped_and_the_rest_is_read(tmp_path, monkeyp
 
     path.write_text(user("x" * 5000))  # too long, and no newline at the end of the file
     assert tz.parse_claude_trajectory(path).steps == []
+
+
+def test_a_claude_entry_is_kept_without_what_the_parser_ignores():
+    from trajectoriz import _cc_used_fields
+
+    entry = {
+        "type": "user", "timestamp": "t", "sessionId": "s", "cwd": "/p", "toolUseResult": {"stdout": "big"},
+        "message": {"role": "user", "content": "hi", "id": "m"},
+    }
+    kept = {"type": "user", "timestamp": "t", "sessionId": "s", "cwd": "/p", "message": {"content": "hi"}}
+    assert _cc_used_fields(entry) == kept
+    assert _cc_used_fields({"type": "file-history-snapshot", "message": {"content": "x"}, "snapshot": {}}) == {
+        "type": "file-history-snapshot"
+    }

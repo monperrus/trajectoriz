@@ -1475,6 +1475,20 @@ def _cc_is_pure_tool_result(content: object) -> bool:
     )
 
 
+# What parse_claude_trajectory reads of an entry, besides the message of a user or assistant one.
+_CC_FIELDS = (
+    "type", "subtype", "timestamp", "sessionId", "version", "cwd", "workingDirectory", "working_directory",
+)
+
+
+def _cc_used_fields(entry: dict) -> dict:
+    """The entry without what the parser ignores (tool output copies, snapshots): most of a big session's memory."""
+    used = {key: entry[key] for key in _CC_FIELDS if key in entry}
+    if entry.get("type") in ("user", "assistant") and isinstance(message := entry.get("message"), dict):
+        used["message"] = {key: message[key] for key in ("model", "content", "usage") if key in message}
+    return used
+
+
 def parse_claude_trajectory(jsonl_path: Path, fallback_timestamp: str = "") -> ParsedTrajectory:
     """Parse a Claude Code project JSONL trajectory file."""
     entries: list[dict] = []
@@ -1483,7 +1497,7 @@ def parse_claude_trajectory(jsonl_path: Path, fallback_timestamp: str = "") -> P
             raw = raw.strip()
             if raw:
                 try:
-                    entries.append(json.loads(raw))
+                    entries.append(_cc_used_fields(json.loads(raw)))
                 except json.JSONDecodeError:
                     continue
 
