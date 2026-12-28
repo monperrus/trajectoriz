@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reading a session with a huge line no longer takes gigabytes of memory (2.1 GiB for a 203 MB tool
+  output): a line over 40 MiB is skipped, the rest of the session is read.
 - `secrets`: a secret cut from a tool output before it was sent is no longer a leak when the log is
   a mirrored copy: the sent conversation is also looked for in `~/.local/share/agent_probe/` and
   `~/.local/state/trajectoriz/sent-messages/<host>/`.

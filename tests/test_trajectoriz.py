@@ -911,3 +911,23 @@ def test_opencode_session_without_model_takes_it_from_its_messages(tmp_path):
     models = {s.id: s.model for s in iter_opencode_sessions(opencode_dir=str(tmp_path))}
     assert models["old"] == "github-copilot/claude-sonnet-4.6"  # empty session.model: most used message model
     assert models["new"] == "{\"id\":\"glm-5.3\"}"  # a recorded session model is kept
+
+
+def test_a_line_over_the_limit_is_skipped_and_the_rest_is_read(tmp_path, monkeypatch):
+    import trajectoriz as tz
+
+    def user(text):
+        return json.dumps({"type": "user", "sessionId": "s", "message": {"content": text}})
+
+    path = tmp_path / "s.jsonl"
+    limit = len(user("")) + 100
+    monkeypatch.setattr(tz, "MAX_LINE_BYTES", limit + 1)  # + 1: the newline
+    path.write_text("\n".join([user("x" * 101), user("y" * 100), user("x" * 5000), user("last")]))
+
+    messages = [s["message"] for s in tz.parse_claude_trajectory(path).steps]
+    assert messages == ["y" * 100, "last"]
+    assert tz._detect_jsonl_format(path) == "claude"
+    assert tz.get_first_user_message_claude(path)[1] == "y" * 100
+
+    path.write_text(user("x" * 5000))  # too long, and no newline at the end of the file
+    assert tz.parse_claude_trajectory(path).steps == []

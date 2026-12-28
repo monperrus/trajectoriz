@@ -6,6 +6,7 @@ __version__ = "0.9999.0"
 # on-disk parse cache is keyed by it, so a stale entry can never mask a fix.
 PARSER_REVISION = 3
 
+import contextlib
 import fnmatch
 import json
 import hashlib
@@ -467,10 +468,31 @@ def iter_codex_db_sessions(codex_dir=None):
         return
 
 
+# A longer line is skipped unread: decoding one costs ten times its size in memory,
+# and the only ones seen are tool outputs, which a step keeps 4000 characters of.
+MAX_LINE_BYTES = 40 * 2**20
+
+
+def _short_lines(fh) -> Iterator[str]:
+    """Yield the lines of a binary file as text, without those over MAX_LINE_BYTES."""
+    while line := fh.readline(MAX_LINE_BYTES + 1):
+        if len(line) <= MAX_LINE_BYTES:
+            yield line.decode("utf-8")
+            continue
+        while line and not line.endswith(b"\n"):
+            line = fh.readline(2**20)
+
+
+@contextlib.contextmanager
+def _open_jsonl(path) -> Iterator[Iterator[str]]:
+    with Path(path).open("rb") as fh:
+        yield _short_lines(fh)
+
+
 def _jsonl_entries(path):
     """Yield valid JSON objects from a JSONL trajectory."""
     try:
-        with Path(path).open(encoding="utf-8") as f:
+        with _open_jsonl(path) as f:
             for line in f:
                 try:
                     entry = json.loads(line)
@@ -596,7 +618,7 @@ def get_first_user_message_claude(jsonl_path) -> tuple[str, str]:
     """Return (timestamp, first substantive user text) from a Claude Code JSONL."""
     timestamp = ""
     try:
-        with open(Path(jsonl_path), encoding="utf-8") as f:
+        with _open_jsonl(jsonl_path) as f:
             meta_prompt_ids: set = set()
             for line in f:
                 line = line.strip()
@@ -626,7 +648,7 @@ def get_first_user_message_copilot(jsonl_path) -> tuple[str, str]:
     """Return (timestamp, first_user_text) from a Copilot events JSONL."""
     timestamp = ""
     try:
-        with open(Path(jsonl_path), encoding="utf-8") as f:
+        with _open_jsonl(jsonl_path) as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -655,7 +677,7 @@ def get_first_user_message_agent_probe(jsonl_path) -> tuple[str, str]:
     timestamp = ""
     first_ts = ""
     try:
-        with open(Path(jsonl_path), encoding="utf-8") as f:
+        with _open_jsonl(jsonl_path) as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -711,7 +733,7 @@ def get_first_user_message(jsonl_path) -> tuple[str, str]:
 def get_cwd_from_trajectory(jsonl_path) -> str:
     """Extract the working directory from a JSONL trajectory file."""
     try:
-        with open(Path(jsonl_path), encoding="utf-8") as f:
+        with _open_jsonl(jsonl_path) as f:
             for i, line in enumerate(f):
                 if i > 30:
                     break
@@ -925,7 +947,7 @@ def _hermes_ts(started_at) -> str:
 def _codex_first_user_message(path: Path) -> tuple[str, str]:
     ts = ""
     try:
-        with path.open(encoding="utf-8") as f:
+        with _open_jsonl(path) as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -1456,7 +1478,7 @@ def _cc_is_pure_tool_result(content: object) -> bool:
 def parse_claude_trajectory(jsonl_path: Path, fallback_timestamp: str = "") -> ParsedTrajectory:
     """Parse a Claude Code project JSONL trajectory file."""
     entries: list[dict] = []
-    with Path(jsonl_path).open(encoding="utf-8") as fh:
+    with _open_jsonl(jsonl_path) as fh:
         for raw in fh:
             raw = raw.strip()
             if raw:
@@ -1617,7 +1639,7 @@ def parse_claude_trajectory(jsonl_path: Path, fallback_timestamp: str = "") -> P
 def parse_codex_trajectory(jsonl_path: Path, fallback_timestamp: str = "") -> ParsedTrajectory:
     """Parse a Codex rollout-*.jsonl trajectory file."""
     entries: list[dict] = []
-    with Path(jsonl_path).open(encoding="utf-8") as fh:
+    with _open_jsonl(jsonl_path) as fh:
         for raw in fh:
             raw = raw.strip()
             if raw:
@@ -1772,7 +1794,7 @@ def parse_codex_trajectory(jsonl_path: Path, fallback_timestamp: str = "") -> Pa
 def parse_copilot_event_trajectory(jsonl_path: Path, fallback_timestamp: str = "") -> ParsedTrajectory:
     """Parse a Copilot CLI events.jsonl trajectory file."""
     entries: list[dict] = []
-    with Path(jsonl_path).open(encoding="utf-8") as fh:
+    with _open_jsonl(jsonl_path) as fh:
         for raw in fh:
             raw = raw.strip()
             if raw:
@@ -2097,7 +2119,7 @@ def parse_agent_probe_trajectory(jsonl_path: Path, fallback_timestamp: str = "")
     excluded from ``terminal_event`` because they are metrics, not an outcome.
     """
     entries: list[dict] = []
-    with Path(jsonl_path).open(encoding="utf-8") as fh:
+    with _open_jsonl(jsonl_path) as fh:
         for raw in fh:
             raw = raw.strip()
             if raw:
@@ -2403,7 +2425,7 @@ def _detect_jsonl_format(path: Path) -> str | None:
     """Sniff up to 30 lines of a JSONL file and return the detected format name."""
     scores: dict[str, int] = {"claude": 0, "codex": 0, "copilot": 0, "agent_probe": 0}
     try:
-        with path.open(encoding="utf-8") as f:
+        with _open_jsonl(path) as f:
             for i, raw in enumerate(f):
                 if i >= 30:
                     break
