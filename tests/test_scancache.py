@@ -113,3 +113,48 @@ def test_unserializable_probe_result_is_returned_not_cached(tmp_path):
 
     assert result == {1, 2, 3}
     assert not _scancache._pending
+
+
+def test_preload_does_not_read_the_whole_table(tmp_path):
+    """The first messages are hundreds of MB; reading past them took 9 s."""
+    target = tmp_path / "a.jsonl"
+    target.write_text("{}")
+    _scancache.memo(target, "fmt", lambda: "claude")
+    _scancache.flush()
+    conn = _scancache._connect()
+    assert conn is not None
+    queries = []
+    conn.set_trace_callback(queries.append)
+    _scancache.preload("fmt")
+    conn.set_trace_callback(None)
+
+    [query] = [q for q in queries if q.startswith("SELECT")]
+    plan = " ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + query))
+    assert "USING COVERING INDEX scan_compact" in plan
+
+
+def test_cache_works_while_another_process_blocks_the_index_build(tmp_path):
+    """A failed index build costs speed, not the cache."""
+    import sqlite3
+
+    import trajectoriz as tz
+
+    target = tmp_path / "a.jsonl"
+    target.write_text("{}")
+    _scancache.memo(target, "fmt", lambda: "claude")
+    _scancache.flush()
+    conn = _scancache._connect()
+    assert conn is not None
+    conn.execute("DROP INDEX scan_compact")
+    conn.commit()
+    conn.close()
+    _scancache._conn = None
+    _scancache.clear_memory_cache()
+
+    other = sqlite3.connect(str(tz._cache_dir() / _scancache._DB_NAME))
+    other.execute("BEGIN IMMEDIATE")
+    try:
+        _scancache.preload("fmt")
+        assert _scancache.memo(target, "fmt", lambda: pytest.fail("not cached")) == "claude"
+    finally:
+        other.close()

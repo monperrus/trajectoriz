@@ -21,6 +21,10 @@ from typing import Any, Callable
 _DB_NAME = "scan-cache.sqlite3"
 _FLUSH_EVERY = 256
 
+# The rows preload() reads, apart from the first user messages: those are most of the
+# database, and lie between the others. A query must repeat this term to use the index.
+_COMPACT = "substr(kind, 1, 6) <> 'first:'"
+
 _MISS = object()
 
 _lock = threading.Lock()          # guards _mem and _pending
@@ -55,6 +59,14 @@ def _connect() -> sqlite3.Connection | None:
             "PRIMARY KEY (key, kind))"
         )
         conn.commit()
+        try:
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS scan_compact "
+                f"ON scan (kind, path, mtime_ns, size, value) WHERE {_COMPACT}"
+            )
+            conn.commit()
+        except sqlite3.Error:
+            conn.rollback()  # another process is writing: slower, and built next time
         _conn = conn
     except (sqlite3.Error, OSError):
         _conn_failed = True
@@ -154,7 +166,8 @@ def preload(*kinds: str) -> None:
     A scan probes tens of thousands of files, and querying the database once
     per file costs more than reading the whole (small) kind in one statement.
     Only the compact probes are worth preloading this way — a file's first
-    user message can be arbitrarily long, so those stay lazy.
+    user message can be arbitrarily long, so those stay lazy: the `first:` kinds
+    are not loaded.
     """
     wanted = [kind for kind in kinds if kind not in _preloaded]
     if not wanted:
@@ -167,7 +180,7 @@ def preload(*kinds: str) -> None:
         with _db_lock:
             rows = conn.execute(
                 f"SELECT path, kind, mtime_ns, size, value FROM scan "
-                f"WHERE kind IN ({placeholders})",
+                f"WHERE kind IN ({placeholders}) AND {_COMPACT}",
                 wanted,
             ).fetchall()
     except sqlite3.Error:
