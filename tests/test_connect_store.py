@@ -16,11 +16,10 @@ def test_a_store_in_wal_mode_in_a_closed_directory(tmp_path, pending):
     writer.execute("CREATE TABLE t (x)")
     writer.execute("INSERT INTO t VALUES (1)")
     writer.commit()
-    if pending:  # as another process that is writing leaves it
-        files = {p.name: p.read_bytes() for p in folder.iterdir() if not p.name.endswith("-shm")}
-        assert files["s.db-wal"]
+    files = {p.name: p.read_bytes() for p in folder.iterdir() if not p.name.endswith("-shm")}
+    assert files["s.db-wal"]
     writer.close()
-    if pending:
+    if pending:  # as another process that is writing leaves it
         for name, content in files.items():
             (folder / name).write_bytes(content)
     folder.chmod(0o500)
