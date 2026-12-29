@@ -13,7 +13,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e .
+      - run: sudo apt-get update && sudo apt-get install -y libfuse2t64
+      - run: pip install -e .[fuse]
+      # Without it the tests of the memory mount are skipped, not failed.
+      - run: python -c "import fuse"
       - run: pip install pytest pyright
       - run: pyright trajectoriz/ tests/
       - run: pytest tests/ -q
