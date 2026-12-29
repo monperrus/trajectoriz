@@ -13,7 +13,8 @@ first access. The filesystem is built to survive a coding agent browsing it:
   agent polling) kept the daemon rescanning back to back, at most of a core.
 * That scan runs in a helper thread and a request waits at most
   ``scan_timeout`` seconds for it, serving the previous listing when the
-  deadline passes. A FUSE handler that blocks indefinitely is not a slow
+  deadline passes, or EAGAIN when there is none yet: an empty directory would
+  say that the repo has no past session. A FUSE handler that blocks indefinitely is not a slow
   mount but a wedged one: the kernel holds the mount's inode lock for the
   duration, so every process that so much as stats the directory ends up in
   uninterruptible sleep, unkillable even by SIGKILL. Nothing on the request
@@ -181,9 +182,9 @@ class MemoryFS(fuse.Operations):
     def _records(self, max_age: float | None = None) -> dict[str, tz.TrajectoryRecord]:
         """Return {filename: record}, scanning the stores only when stale.
 
-        Waits at most ``scan_timeout`` for the scan: past that the previous
-        listing (or an empty one, before the first scan lands) is served
-        rather than holding the mount's inode lock open-endedly.
+        Waits at most ``scan_timeout`` for the scan, rather than holding the
+        mount's inode lock open-endedly: past that the previous listing is
+        served, or EAGAIN raised before the first scan lands.
         """
         if max_age is None:
             max_age = self.listing_ttl
@@ -206,7 +207,9 @@ class MemoryFS(fuse.Operations):
                 if remaining <= 0:
                     break
                 self._lock.wait(remaining)
-            return self._listing if self._listing is not None else {}
+            if self._listing is None:
+                raise fuse.FuseOSError(errno.EAGAIN)
+            return self._listing
 
     def _content_for(self, name: str, rec: tz.TrajectoryRecord) -> bytes:
         """Return the ATIF payload for a record, rendering it at most once."""

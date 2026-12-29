@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import errno
 import json
 import threading
 import time
@@ -131,14 +132,15 @@ def repo(tmp_path, monkeypatch):
 
 
 def _hanging_scan(release: threading.Event):
-    def scan(cwd):
+    def scan(cwd, skip_folders=()):
         release.wait(30)
         return iter(())
     return scan
 
 
-def test_a_hung_scan_does_not_hang_the_mount(repo, monkeypatch):
-    pytest.importorskip("fuse")
+def test_a_hung_first_scan_is_an_error_not_an_empty_directory(repo, monkeypatch):
+    """An empty listing would say that the repo has no past session."""
+    fuse = pytest.importorskip("fuse")
     from trajectoriz._memoryfs import MemoryFS
 
     release = threading.Event()
@@ -146,10 +148,15 @@ def test_a_hung_scan_does_not_hang_the_mount(repo, monkeypatch):
     fs = MemoryFS(repo, scan_timeout=0.2)
     try:
         started = time.monotonic()
-        entries = fs.readdir("/", None)
-        elapsed = time.monotonic() - started
-        assert elapsed < 5.0            # the deadline held
-        assert entries == [".", "..", "README.md"]
+        for call in (lambda: fs.readdir("/", None), lambda: fs.getattr("/x.atif.json")):
+            with pytest.raises(fuse.FuseOSError) as exc:
+                call()
+            assert exc.value.errno == errno.EAGAIN
+        assert time.monotonic() - started < 5.0     # the deadline held
+        assert fs.getattr("/README.md")["st_size"] > 0
+        release.set()
+        fs.scan_timeout = 5.0
+        assert fs.readdir("/", None) == [".", "..", "README.md"]    # the scan found nothing
     finally:
         release.set()
 
@@ -180,7 +187,7 @@ def test_a_broken_store_leaves_the_mount_serving(repo, monkeypatch):
     fs = MemoryFS(repo, listing_ttl=0.0, scan_timeout=1.0)
     first = [n for n in fs.readdir("/", None) if n.endswith(".atif.json")]
 
-    def exploding(cwd):
+    def exploding(cwd, skip_folders=()):
         raise OSError("store went away")
 
     monkeypatch.setattr(tz, "iter_local_records", exploding)
