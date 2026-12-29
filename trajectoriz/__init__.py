@@ -376,18 +376,42 @@ def _opencode_first_prompts(conn, session_ids: list[str]) -> dict[str, str]:
     return prompts
 
 
-def _opencode_message_models(conn) -> dict:
-    """session id -> its most used "providerID/modelID" over assistant messages."""
-    try:
-        rows = conn.execute(
-            "SELECT session_id, json_extract(data, '$.providerID'), json_extract(data, '$.modelID'), count(*) "
-            "FROM message WHERE json_extract(data, '$.role') = 'assistant' "
-            "AND json_extract(data, '$.modelID') IS NOT NULL GROUP BY 1, 2, 3 ORDER BY 4"
-        ).fetchall()
-    except sqlite3.Error:
-        return {}
-    # ascending count: the last write per session is its most used model
-    return {sid: f"{prov}/{model}" if prov else model for sid, prov, model, _ in rows}
+def _opencode_message_model(conn, session_id: str) -> str:
+    """The most used "providerID/modelID" over a session's assistant messages, or ""."""
+    row = conn.execute(
+        "SELECT json_extract(data, '$.providerID'), json_extract(data, '$.modelID') "
+        "FROM message WHERE session_id = ? AND json_extract(data, '$.role') = 'assistant' "
+        "AND json_extract(data, '$.modelID') IS NOT NULL GROUP BY 1, 2 "
+        "ORDER BY count(*) DESC, 1 DESC, 2 DESC LIMIT 1",
+        (session_id,),
+    ).fetchone()
+    if not row:
+        return ""
+    provider, model = row
+    return f"{provider}/{model}" if provider else model
+
+
+def _opencode_message_models(conn, db: Path, sessions: Iterable[tuple[str, int | None]]) -> dict[str, str]:
+    """{session id: its most used model} for the given (id, time_updated) sessions.
+
+    Reads all the messages of a session, so the result is cached until the
+    session is updated.
+    """
+    from ._scancache import get_static, put_static
+
+    models: dict[str, str] = {}
+    for session_id, updated in sessions:
+        key = f"{db}:{session_id}@{updated}"
+        model = get_static(key, "opencode-message-model")
+        if model is None:
+            try:
+                model = _opencode_message_model(conn, session_id)
+            except sqlite3.Error:
+                continue
+            put_static(key, "opencode-message-model", model)
+        if model:
+            models[session_id] = model
+    return models
 
 
 def iter_opencode_sessions(opencode_dir=None):
@@ -410,7 +434,9 @@ def iter_opencode_sessions(opencode_dir=None):
                 "FROM session ORDER BY time_updated DESC"
             ).fetchall()
             first_prompts = _opencode_first_prompts(conn, [row[0] for row in rows])
-            message_models = _opencode_message_models(conn)
+            message_models = _opencode_message_models(
+                conn, db, [(row[0], row[2]) for row in rows if not row[3]]
+            )
             for row in rows:
                 first_prompt = first_prompts.get(row[0], "")
                 yield OpencodeSession(

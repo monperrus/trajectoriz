@@ -945,3 +945,54 @@ def test_a_claude_entry_is_kept_without_what_the_parser_ignores():
     assert _cc_used_fields({"type": "file-history-snapshot", "message": {"content": "x"}, "snapshot": {}}) == {
         "type": "file-history-snapshot"
     }
+
+
+def test_opencode_messages_are_read_only_for_sessions_without_model_and_once(tmp_path, monkeypatch):
+    """Reading every message of a 600 MB store took 10 s, on every scan."""
+    import sqlite3
+
+    import trajectoriz as tz
+
+    monkeypatch.setattr("trajectoriz.Path.home", lambda: tmp_path)
+    conn = sqlite3.connect(str(tmp_path / "opencode.db"))
+    conn.execute(
+        "CREATE TABLE session (id TEXT, time_created INT, time_updated INT, model TEXT, directory TEXT, "
+        "agent TEXT, cost REAL, tokens_input INT, tokens_output INT, tokens_reasoning INT, "
+        "tokens_cache_read INT, tokens_cache_write INT)"
+    )
+    conn.execute("CREATE TABLE message (id TEXT, session_id TEXT, time_created INT, data TEXT)")
+    conn.execute("CREATE TABLE part (id TEXT, message_id TEXT, time_created INT, data TEXT)")
+    for sid, model in (("named", "m0"), ("old", None), ("silent", None)):
+        conn.execute("INSERT INTO session (id, time_updated, model) VALUES (?, 1, ?)", (sid, model))
+
+    def answer(sid, model):
+        conn.execute(
+            "INSERT INTO message VALUES ('m', ?, 1, ?)",
+            (sid, json.dumps({"role": "assistant", "providerID": "p", "modelID": model})),
+        )
+
+    answer("named", "ignored")
+    answer("old", "m1")
+    conn.commit()
+
+    looked_up = []
+    real = tz._opencode_message_model
+    monkeypatch.setattr(
+        tz, "_opencode_message_model", lambda c, sid: looked_up.append(sid) or real(c, sid)
+    )
+
+    def models():
+        return {s.id: s.model for s in tz.iter_opencode_sessions(opencode_dir=str(tmp_path))}
+
+    assert models() == {"named": "m0", "old": "p/m1", "silent": None}
+    assert sorted(looked_up) == ["old", "silent"]
+    looked_up.clear()
+    assert models() == {"named": "m0", "old": "p/m1", "silent": None}
+    assert looked_up == []
+
+    # A session that goes on is looked up again; the last name wins a tie.
+    answer("old", "m2")
+    conn.execute("UPDATE session SET time_updated = 2 WHERE id = 'old'")
+    conn.commit()
+    assert models()["old"] == "p/m2"
+    conn.close()
