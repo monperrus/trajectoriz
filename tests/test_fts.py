@@ -543,7 +543,7 @@ def _leaky_index(tmp_path, monkeypatch):
     build_index(tz.iter_all_records(), db_path=db)
     _write_claude_traj(leaky, "leaky task", f"token {SECRET} and more")
     build_index(tz.iter_all_records(), db_path=db, force=True)
-    ids = {r.source.name: r.id for r in tz.iter_all_records()}
+    ids = {r.source.name: r.id for r in tz.iter_all_records() if isinstance(r.source, Path)}
     return db, leaky, ids["leaky.jsonl"]
 
 

@@ -413,14 +413,14 @@ def search_sessions(
         terms = [t for clause in clauses for t in clause]
         window = []
         for traj_id, _ in found[offset : offset + limit]:
-            *fields, source = conn.execute(
+            _, agent, timestamp, first_msg, source = conn.execute(
                 "SELECT traj_id, agent, timestamp, first_msg, source_json FROM records WHERE traj_id = ?",
                 (traj_id,),
             ).fetchone()
             text, step_id = conn.execute(
                 "SELECT content, step_id FROM steps_fts WHERE rowid = ?", (best[traj_id],)
             ).fetchone()
-            rec = TrajRecord(*fields, source_from_json(source))
+            rec = TrajRecord(traj_id, agent, timestamp, first_msg, source_from_json(source))
             window.append((rec, int(step_id), _make_snippet(text, terms)))
         return len(found), window
     finally:
