@@ -25,6 +25,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (
+    connect_store,
     ParsedTrajectory,
     TrajectoryRecord,
     estimate_trajectory_tokens,
@@ -259,7 +260,7 @@ def _opencode_totals(session_id: str) -> tuple[int, int, int]:
         return 0, 0, 0
     prompt = completion = cached = 0
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = connect_store(db_path)
         try:
             rows = conn.execute(
                 "SELECT data FROM message WHERE session_id=? ORDER BY time_created",

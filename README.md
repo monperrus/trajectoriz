@@ -158,6 +158,10 @@ instead of showing them to the model) and the private copies fetched from other 
 `~/.local/state/trajectoriz/tool-outputs/<host>/` are searched too; hits are reported as
 `local_copies` (cleartext on disk), not as leaks.
 
+With `--matcher` it does not read the keyring: [hushproxy](https://github.com/monperrus/hushproxy), which already holds
+the secrets in another process, says which ones each file contains, encoded forms included. The scan can then run in a
+sandbox, and learns only the secrets that are in files it can read. Root switches this on with `/etc/hushproxy/find`.
+
 Placeholders that are not credentials are excluded by giving the keyring item the attribute
 `not-secret=true` (`secretstorage`: `item.set_attributes({**item.get_attributes(), "not-secret": "true"})`).
 
@@ -167,6 +171,7 @@ trajectoriz-cli secrets --dir /path/to/repo # only this repo's trajectories
 trajectoriz-cli secrets --since 2026-09-01  # only recent trajectories (also --until, --date)
 trajectoriz-cli secrets --group-by trajectory
 trajectoriz-cli secrets --json
+trajectoriz-cli secrets --matcher           # ask hushproxy instead of reading the keyring
 ```
 
 ```

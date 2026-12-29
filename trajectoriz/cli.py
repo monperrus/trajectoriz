@@ -1487,26 +1487,32 @@ def cmd_secrets(args) -> None:
     """Report keyring secrets that appear in cleartext in local trajectories."""
     from trajectoriz import _secrets
 
+    records = _local_records(str(Path(args.dir).resolve())) if args.dir else _all_records()
+    since, until = args.date or args.since, args.date or args.until
     try:
-        secrets, locked, binary = _secrets.iter_keyring_secrets()
+        if args.matcher:
+            if not args.dir and (closed := _secrets.closed_sources()):
+                raise RuntimeError(f"cannot read {', '.join(map(str, closed))}: the scan would miss sessions")
+            result = _secrets.scan_with_matcher(args.matcher, records, min_length=args.min_length,
+                                                max_files=args.max_files, since=since, until=until)
+        else:
+            secrets, locked, binary = _secrets.iter_keyring_secrets()
+            if not args.no_networkmanager:
+                secrets += _secrets.iter_networkmanager_secrets()
+            result = _secrets.scan(
+                secrets,
+                records,
+                min_length=args.min_length,
+                max_files=args.max_files,
+                use_grep=not args.no_grep,
+                locked_collections=locked,
+                skipped_binary=binary,
+                since=since,
+                until=until,
+            )
     except RuntimeError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(2)
-    if not args.no_networkmanager:
-        secrets += _secrets.iter_networkmanager_secrets()
-
-    records = _local_records(str(Path(args.dir).resolve())) if args.dir else _all_records()
-    result = _secrets.scan(
-        secrets,
-        records,
-        min_length=args.min_length,
-        max_files=args.max_files,
-        use_grep=not args.no_grep,
-        locked_collections=locked,
-        skipped_binary=binary,
-        since=args.date or args.since,
-        until=args.date or args.until,
-    )
 
     if args.json:
         print(json.dumps(_secrets.leaks_to_json(result), indent=2))
@@ -1852,6 +1858,11 @@ def main() -> None:
     p_secrets.add_argument(
         "--no-grep", action="store_true",
         help="Scan in process instead of shelling out to grep (slower).",
+    )
+    p_secrets.add_argument(
+        "--matcher", metavar="SOCKET", nargs="?", const="/run/hushproxy-matcher/find.sock",
+        help="Do not read the keyring: ask hushproxy's matcher, which holds its secrets, what each file contains "
+             "(default SOCKET: /run/hushproxy-matcher/find.sock).",
     )
     p_secrets.add_argument(
         "--json", action="store_true",

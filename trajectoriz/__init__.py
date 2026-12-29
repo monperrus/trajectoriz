@@ -16,7 +16,9 @@ import threading
 from dataclasses import dataclass, field
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
@@ -259,7 +261,7 @@ def iter_hermes_sessions(hermes_dir=None):
     if not db.exists():
         return
     try:
-        conn = sqlite3.connect(str(db))
+        conn = connect_store(db)
         try:
             rows = conn.execute(
                 "SELECT id, model, cwd, started_at, ended_at, message_count, "
@@ -425,7 +427,7 @@ def iter_opencode_sessions(opencode_dir=None):
     if not db.exists():
         return
     try:
-        conn = sqlite3.connect(str(db))
+        conn = connect_store(db)
         try:
             rows = conn.execute(
                 "SELECT id, time_created, time_updated, model, directory, "
@@ -468,7 +470,7 @@ def iter_codex_db_sessions(codex_dir=None):
     if not db.exists():
         return
     try:
-        conn = sqlite3.connect(str(db))
+        conn = connect_store(db)
         try:
             rows = conn.execute(
                 "SELECT id, rollout_path, created_at_ms, updated_at_ms, model_provider, "
@@ -595,9 +597,36 @@ def _read_codex_name_index(index, thread_id: str) -> str:
     return name
 
 
+def connect_store(path) -> sqlite3.Connection:
+    """Open another program's SQLite store to read it, also from a directory that this process may not write.
+
+    SQLite needs a file beside a database in WAL mode, and makes it if it can. Else the database is read as it is when
+    no change waits in its log, and as a private copy with the log when one does.
+    """
+    path = Path(path).resolve()
+    conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+    try:
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+        return conn
+    except sqlite3.OperationalError:
+        conn.close()
+        if not path.is_file():
+            raise
+    log = path.with_name(path.name + "-wal")
+    if not log.exists() or not log.stat().st_size:
+        return sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)
+    with tempfile.TemporaryDirectory() as directory:  # what is open stays readable once it is removed
+        copy = Path(directory) / path.name
+        shutil.copyfile(path, copy)
+        shutil.copyfile(log, copy.with_name(log.name))
+        conn = sqlite3.connect(str(copy))
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+        return conn
+
+
 def _read_codex_names(db) -> dict[str, str]:
     try:
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        conn = connect_store(db)
         try:
             return {
                 row[0]: row[1].strip()
@@ -797,7 +826,7 @@ def iter_copilot_sessions(copilot_dir=None):
     if not db.exists():
         return
     try:
-        conn = sqlite3.connect(str(db))
+        conn = connect_store(db)
         try:
             rows = conn.execute("SELECT id, created_at FROM sessions").fetchall()
             yield from rows
@@ -1960,7 +1989,7 @@ def parse_copilot_event_trajectory(jsonl_path: Path, fallback_timestamp: str = "
 
 def parse_copilot_trajectory(db_path: Path, session_id: str, fallback_timestamp: str = "") -> ParsedTrajectory:
     """Parse a GitHub Copilot CLI session from the SQLite session store."""
-    conn = sqlite3.connect(str(db_path))
+    conn = connect_store(db_path)
     try:
         session_row = conn.execute(
             "SELECT cwd, repository, branch, summary, created_at FROM sessions WHERE id=?",
@@ -2008,7 +2037,7 @@ def parse_hermes_trajectory(session_id: str, hermes_dir=None, fallback_timestamp
     """Parse a Hermes Agent session from ~/.hermes/state.db."""
     d = Path(hermes_dir) if hermes_dir else Path.home() / ".hermes"
     db = d / "state.db"
-    conn = sqlite3.connect(str(db))
+    conn = connect_store(db)
     try:
         sess_row = conn.execute(
             "SELECT model, cwd, started_at, input_tokens, output_tokens, "

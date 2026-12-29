@@ -65,10 +65,11 @@ class KeyringSecret:
     schema: str
     collection: str
     value: str
+    known_as: str = ""  # the fingerprint, when `value` is only a form or a part of the secret
 
     @property
     def fingerprint(self) -> str:
-        return _fingerprint(self.value)
+        return self.known_as or _fingerprint(self.value)
 
     @property
     def needle(self) -> str:
@@ -434,13 +435,34 @@ def _python_matches(paths: Sequence[Path], needles: Sequence[str]) -> Matches:
 # --------------------------------------------------------------------------- #
 
 
-def redact(text: str, needle: str, width: int = 30) -> str:
-    """Return the context around a match with the secret itself removed."""
+def redact(text: str, needle: str, width: int = 30, others: Sequence[str] = ()) -> str:
+    """Return the context around a match with the secret itself removed, and the `others` next to it,
+    also where the context would show only a part of one."""
     index = text.find(needle)
     if index < 0:
         return ""
-    before = text[max(0, index - width) : index]
-    after = text[index + len(needle) : index + len(needle) + width]
+    end = index + len(needle)
+    margin = width + max(map(len, others), default=0)
+    first = max(0, index - margin)
+    region = text[first : end + margin]
+    hidden: list[tuple[int, int]] = []
+    for other in others:
+        at = region.find(other) if other and other != needle else -1
+        while at >= 0:
+            hidden.append((first + at, first + at + len(other)))
+            at = region.find(other, at + 1)
+    hidden.sort()
+
+    def shown(start: int, stop: int) -> str:
+        out = []
+        for a, b in hidden:
+            if b > start and a < stop:
+                out += [text[start:a] if a > start else "", "«REDACTED»"]
+                start = b
+        return "".join([*out, text[start:stop] if start < stop else ""])
+
+    before = shown(max(0, index - width), index)
+    after = shown(end, end + width)
     placeholder = f"«REDACTED:{len(needle)} chars»"
     snippet = f"{before}{placeholder}{after}"
     snippet = " ".join(snippet.split())
@@ -513,11 +535,11 @@ def _steps_containing(traj, needle: str) -> list[tuple[int, str]]:
     return found
 
 
-def _file_context(path: Path, needle: str) -> str:
+def _file_context(path: Path, needle: str, others: Sequence[str] = ()) -> str:
     """Read a file only to build a redacted snippet around the first match."""
     for text, _ in _iter_file_text(path, len(needle)):
         if needle in text:
-            return redact(text, needle)
+            return redact(text, needle, others=others)
     return ""
 
 
@@ -527,6 +549,7 @@ def _leaks_for_file(
     secret: KeyringSecret,
     labels: tuple[str, ...],
     occurrences: int,
+    others: Sequence[str] = (),
 ) -> tuple[list[Leak], int]:
     """Locate a known-present secret inside one file, per trajectory step."""
     needle = secret.needle
@@ -549,7 +572,7 @@ def _leaks_for_file(
                     model=model,
                     endpoint=endpoint,
                     occurrences=blob.count(needle),
-                    context=redact(blob, needle),
+                    context=redact(blob, needle, others=others),
                     partial=needle != secret.value,
                 )
             )
@@ -574,7 +597,7 @@ def _leaks_for_file(
             model=model,
             endpoint=endpoint,
             occurrences=occurrences,
-            context=_file_context(path, needle),
+            context=_file_context(path, needle, others),
             partial=needle != secret.value,
         )
     ], 1
@@ -713,8 +736,7 @@ def _iter_sqlite_text(path: Path) -> Iterator[tuple[str, tuple[str, ...], str]]:
     a leak found in an arbitrary store schema can still be tied to a session.
     """
     try:
-        uri = f"file:{path}?mode=ro"
-        conn = sqlite3.connect(uri, uri=True)
+        conn = tz.connect_store(path)
     except sqlite3.Error:
         return
     try:
@@ -759,6 +781,7 @@ def _leaks_for_store(
     present: dict[str, tuple[KeyringSecret, tuple[str, ...]]],
     sessions: dict[str, tuple[str, str, str]],
     models: dict[str, str],
+    others: Sequence[str] = (),
 ) -> list[Leak]:
     """Identify secrets inside a session store DB, attributed by session id."""
     found: dict[tuple[str, str], Leak] = {}
@@ -790,7 +813,7 @@ def _leaks_for_store(
                 model=_model_label(models.get(traj_id, "")),
                 endpoint="",
                 occurrences=count,
-                context=redact(text, needle),
+                context=redact(text, needle, others=others),
                 partial=needle != secret.value,
             )
     return list(found.values())
@@ -799,6 +822,65 @@ def _leaks_for_store(
 # --------------------------------------------------------------------------- #
 # driver
 # --------------------------------------------------------------------------- #
+
+
+def closed_sources(home: Path | None = None) -> list[Path]:
+    """What a scan of everything reads by itself, exists, and may not be read: a sandbox closes it, and its sessions
+    would be missing without a word. Tried, as access(2) knows nothing of Landlock."""
+    home = home or Path.home()
+    folders = [home / ".claude" / "projects", home / ".codex" / "sessions", home / ".pi" / "agent" / "sessions", home / ".cursor",
+               *(home / p.relative_to(Path.home()) for p in (*DEFAULT_LOCAL_COPY_DIRS, *SENT_MESSAGE_DIRS, *(db.parent for db in _STORE_DBS)))]
+    closed = []
+    for path in dict.fromkeys(folders):
+        try:
+            next(path.iterdir(), None)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            closed.append(path)
+    try:
+        (home / ".config" / "trajectoriz.yaml").open().close()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        closed.append(home / ".config" / "trajectoriz.yaml")
+    return closed
+
+
+def local_copy_files(dirs: Sequence[Path] | None = None) -> list[Path]:
+    """The saved tool outputs: DEFAULT_LOCAL_COPY_DIRS unless given."""
+    return sorted(f for d in (DEFAULT_LOCAL_COPY_DIRS if dirs is None else dirs)
+                  if d.is_dir() for f in d.rglob("*") if f.is_file())
+
+
+def scan_with_matcher(path: str, records: Iterable, min_length: int = DEFAULT_MIN_LENGTH,
+                      max_files: int = DEFAULT_MAX_FILES, since: str | None = None, until: str | None = None,
+                      store_dbs: Sequence[Path] | None = None,
+                      local_copy_dirs: Sequence[Path] | None = None) -> ScanResult:
+    """scan(), with the secrets that hushproxy's matcher finds instead of those of the keyring."""
+    from trajectoriz import _matcher
+
+    records = list(records)
+    by_path, stores = collect_targets(records, store_dbs)
+    matcher = _matcher.Matcher(path)
+    try:
+        matcher.ask(b"")  # an error now, rather than an empty report when there is no file
+        found = _matcher.search(matcher, dict.fromkeys([*by_path, *stores, *local_copy_files(local_copy_dirs)]))
+    finally:
+        matcher.close()
+    secrets: list[KeyringSecret] = []
+    matches: Matches = {}
+    for (fingerprint, text), (names, files) in found.items():
+        for name in names or ("(unnamed)",):
+            secrets.append(KeyringSecret(name, "", "", text, known_as=fingerprint))
+        per_file = matches.setdefault(secrets[-1].needle, {})
+        for file, count in files.items():
+            per_file[file] = per_file.get(file, 0) + count
+    result = scan(secrets, records, min_length=min_length, max_files=max_files, since=since, until=until,
+                  store_dbs=store_dbs, local_copy_dirs=local_copy_dirs, known_matches=matches)
+    result.secrets_total = result.secrets_scanned = matcher.known
+    result.files_scanned = len({*by_path, *stores})
+    return result
 
 
 def scan(
@@ -813,11 +895,13 @@ def scan(
     since: str | None = None,
     until: str | None = None,
     local_copy_dirs: Sequence[Path] | None = None,
+    known_matches: Matches | None = None,
 ) -> ScanResult:
     """Search every trajectory for every keyring secret.
 
     ``since``/``until`` (inclusive YYYY-MM-DD) restrict the scan to trajectories
-    of that period; undated ones are then skipped and counted.
+    of that period; undated ones are then skipped and counted. ``known_matches``
+    says where each needle is, so that no file is searched.
     """
     secrets = list(secrets)
     result = ScanResult(
@@ -878,9 +962,16 @@ def scan(
     result.bytes_scanned = sum(p.stat().st_size for p in all_paths if p.exists())
 
     needles = list(by_needle)
-    matches = _grep_matches(all_paths, needles) if use_grep else None
-    if matches is None:
-        matches = _python_matches(all_paths, needles)
+    # what no context may show, as parsed and as a file holds it
+    others = sorted({form for n in needles for form in (n, json.dumps(n)[1:-1], json.dumps(n, ensure_ascii=False)[1:-1])})
+    def locate(paths: Sequence[Path], needles: Sequence[str]) -> Matches:
+        if known_matches is not None:
+            among = set(paths)
+            return {n: {p: c for p, c in known_matches.get(n, {}).items() if p in among} for n in needles}
+        found = _grep_matches(paths, needles) if use_grep else None
+        return _python_matches(paths, needles) if found is None else found
+
+    matches = locate(all_paths, needles)
 
     store_set = set(stores)
     stores_to_inspect: dict[Path, dict[str, tuple[KeyringSecret, tuple[str, ...]]]] = {}
@@ -909,7 +1000,7 @@ def scan(
                 stores_to_inspect.setdefault(path, {})[needle] = (secret, labels)
                 continue
             leaks, unattributed = _leaks_for_file(
-                path, by_path.get(path, []), secret, labels, occurrences
+                path, by_path.get(path, []), secret, labels, occurrences, others
             )
             leaks, not_sent = _refine_agent_probe(path, needle, leaks)
             result.not_sent += not_sent
@@ -917,7 +1008,7 @@ def scan(
             result.unattributed += unattributed
 
     for path, present in stores_to_inspect.items():
-        store_leaks = _leaks_for_store(path, present, sessions, db_models)
+        store_leaks = _leaks_for_store(path, present, sessions, db_models, others)
         if since or until:
             store_leaks = [leak for leak in store_leaks if leak.trajectory_id in in_period]
         result.leaks += store_leaks
@@ -926,14 +1017,10 @@ def scan(
     result.too_common.sort(key=lambda common: -common.files)
 
     common = {c.fingerprint for c in result.too_common}
-    copy_files = sorted(
-        f for d in (DEFAULT_LOCAL_COPY_DIRS if local_copy_dirs is None else local_copy_dirs)
-        if d.is_dir() for f in d.rglob("*") if f.is_file()
-    )
+    copy_files = local_copy_files(local_copy_dirs)
     if copy_files:
         wanted = [n for n, (sec, _) in by_needle.items() if sec.fingerprint not in common]
-        found = (_grep_matches(copy_files, wanted) if use_grep else None) or _python_matches(copy_files, wanted)
-        for needle, per_file in found.items():
+        for needle, per_file in locate(copy_files, wanted).items():
             secret, labels = by_needle[needle]
             result.local_copies += [LocalCopy(secret.fingerprint, labels, str(f), n)
                                     for f, n in sorted(per_file.items())]

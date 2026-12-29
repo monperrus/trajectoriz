@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `secrets --matcher`: the scan asks [hushproxy](https://github.com/monperrus/hushproxy)'s matcher which secrets
+  each file holds, so it can run where the keyring is out of reach, in a sandbox. It also finds encoded forms
+  (base64, URL, hex, JSON).
+
 ### Fixed
 
+- `secrets`: the context of a leak no longer shows another secret that stands next to it.
 - Parsing a Claude session keeps only the fields it reads: 280 MiB instead of 667 for a 205 MB session.
 - Reading a session with a huge line no longer takes gigabytes of memory (2.1 GiB for a 203 MB tool
   output): a line over 40 MiB is skipped, the rest of the session is read.

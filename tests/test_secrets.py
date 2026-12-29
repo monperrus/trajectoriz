@@ -349,6 +349,16 @@ def test_redact_removes_the_secret_and_keeps_context():
     assert f"REDACTED:{len(TOKEN)} chars" in snippet
 
 
+def test_redact_hides_the_other_secrets_even_where_the_context_cuts_them():
+    other = "other-secret-0123456789-0123456789-0123456789"
+    for text in (f"{other} {TOKEN} x", f"x {TOKEN} {other}", f"{other}{TOKEN}{other}", f"{other[:9]} {other} a {TOKEN}"):
+        snippet = _secrets.redact(text, TOKEN, others=[TOKEN, other, ""])
+        assert "0123" not in snippet and TOKEN not in snippet and "«REDACTED»" in snippet
+    longer = f"head-{TOKEN}-tail"  # a secret that holds the one found
+    assert "head" not in _secrets.redact(f"a {longer} b", TOKEN, others=[longer])
+    assert _secrets.redact(f"a {TOKEN} b", TOKEN, others=[other]) == f"a «REDACTED:{len(TOKEN)} chars» b"
+
+
 def test_no_secret_value_reaches_the_report(traj, use_grep):
     _write_claude_traj(traj, f"token {TOKEN}", f"TOKEN={TOKEN} {PASSPHRASE}")
     secrets = [_secret(TOKEN), _secret(PASSPHRASE, label="wifi")]
