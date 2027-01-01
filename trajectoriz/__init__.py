@@ -137,11 +137,23 @@ def _rglob_outside_fuse(base: Path, pattern: str = "*.jsonl") -> list[Path]:
     return sorted(iter_files_outside_fuse(base, pattern), key=str)
 
 
+def _claude_dirs(claude_dir=None) -> list[Path]:
+    """claude_dir, or by default ~/.claude and $CLAUDE_CONFIG_DIR, where a second account keeps its sessions."""
+    if claude_dir:
+        return [Path(claude_dir)]
+    dirs = [Path.home() / ".claude"]
+    if env := os.environ.get("CLAUDE_CONFIG_DIR"):
+        other = Path(os.path.abspath(os.path.expanduser(env)))
+        if other.resolve() != dirs[0].resolve():
+            dirs.append(other)
+    return dirs
+
+
 def iter_claude_trajectories(claude_dir=None):
     """Yield all Claude Code trajectory JSONL paths."""
-    d = Path(claude_dir) if claude_dir else Path.home() / ".claude"
-    if d.is_dir():
-        yield from _rglob_outside_fuse(d / "projects")
+    for d in _claude_dirs(claude_dir):
+        if d.is_dir():
+            yield from _rglob_outside_fuse(d / "projects")
 
 
 def claude_project_dir(repo_root: str, claude_dir=None) -> Path:
@@ -153,9 +165,10 @@ def claude_project_dir(repo_root: str, claude_dir=None) -> Path:
 
 def iter_claude_project_trajectories(repo_root: str, claude_dir=None):
     """Yield Claude Code trajectory JSONL paths for a specific project."""
-    d = claude_project_dir(repo_root, claude_dir)
-    if d.is_dir():
-        yield from sorted(d.glob("*.jsonl"))
+    for base in _claude_dirs(claude_dir):
+        d = claude_project_dir(repo_root, base)
+        if d.is_dir():
+            yield from sorted(d.glob("*.jsonl"))
 
 
 def iter_codex_trajectories(codex_dir=None):
@@ -1243,7 +1256,9 @@ def _iter_live_local_records(cwd: str):
 def iter_all_records():
     """Yield trajectory records across all supported local stores."""
     _preload_probes()
+    claude_paths: set[Path] = set()
     for p in iter_claude_trajectories():
+        claude_paths.add(p)
         ts, msg = _scan_first_msg(p, "claude")
         yield TrajectoryRecord(_short_id("cl", str(p)), "claude", ts, msg, p)
 
@@ -1307,7 +1322,9 @@ def iter_all_records():
                 {"type": "copilot_db", "session_id": session_id, "db_path": str(copilot_db)},
             )
 
-    yield from _iter_extra_folder_records()
+    for rec in _iter_extra_folder_records():
+        if rec.source not in claude_paths:  # `folders` may name $CLAUDE_CONFIG_DIR too
+            yield rec
 
 
 def iter_records(cwd: str | None = None):

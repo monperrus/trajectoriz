@@ -262,6 +262,21 @@ def resolve_indexed(target: str, db_path: Path | None = None) -> TrajRecord | No
     return TrajRecord(traj_id, agent, timestamp, first_msg, source_from_json(source))
 
 
+def find_indexed(target: str) -> TrajRecord | None:
+    """resolve_indexed(), for reading: None also when the session's file is gone or the index unreadable.
+
+    The index covers the `folders` of ~/.config/trajectoriz.yaml even for a
+    process that cannot read that file (a sandbox), whose live scan misses them.
+    """
+    try:
+        rec = resolve_indexed(target)
+    except sqlite3.Error:
+        return None
+    if rec is None or (isinstance(rec.source, Path) and not rec.source.exists()):
+        return None
+    return rec
+
+
 def purge(
     traj_ids: Iterable[str], fresh: Iterable[TrajRecord] = (), db_path: Path | None = None
 ) -> bool:

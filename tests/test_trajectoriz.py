@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from trajectoriz import __version__
 
 
@@ -996,3 +998,26 @@ def test_opencode_messages_are_read_only_for_sessions_without_model_and_once(tmp
     conn.commit()
     assert models()["old"] == "p/m2"
     conn.close()
+
+
+@pytest.mark.parametrize("also_in_folders", [False, True])
+def test_sessions_of_claude_config_dir_are_found_once(tmp_path, monkeypatch, also_in_folders):
+    """CLAUDE_CONFIG_DIR adds a store to ~/.claude, also when `folders` names it too."""
+    import trajectoriz as tz
+
+    repo = str(tmp_path / "repo")
+    monkeypatch.setattr(tz.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / ".claude-work"))
+    for name in (".claude", ".claude-work"):
+        d = tz.claude_project_dir(repo, tmp_path / name)
+        d.mkdir(parents=True)
+        (d / f"s{name}.jsonl").write_text(json.dumps({
+            "type": "user", "timestamp": "2026-12-29T07:40:22Z", "cwd": repo,
+            "message": {"role": "user", "content": name},
+        }) + "\n")
+    if also_in_folders:
+        (tmp_path / ".config").mkdir()
+        (tmp_path / ".config" / "trajectoriz.yaml").write_text(
+            f"folders:\n  - {tmp_path / '.claude-work' / 'projects'}\n")
+    for records in (tz.iter_local_records(repo), tz.iter_all_records()):
+        assert sorted(r.first_msg for r in records) == [".claude", ".claude-work"]

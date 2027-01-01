@@ -732,9 +732,12 @@ def _find_record(target: str) -> Optional[TrajRecord]:
             if rec.id.startswith(target):
                 prefix_matches[rec.id] = rec
 
-    if len(prefix_matches) == 1:
-        return next(iter(prefix_matches.values()))
-    return None
+    if prefix_matches:
+        return next(iter(prefix_matches.values())) if len(prefix_matches) == 1 else None
+
+    from trajectoriz._fts import find_indexed
+
+    return find_indexed(target)
 
 
 def _latest_local_record(cwd: str) -> Optional[TrajRecord]:

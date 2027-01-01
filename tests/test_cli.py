@@ -379,6 +379,42 @@ def test_find_record_does_not_resolve_native_id_prefix(monkeypatch):
     assert cli._find_record("session-abc") is None
 
 
+def _index_claude_session(tmp_path, monkeypatch):
+    """A session known to the index but out of reach of a live scan."""
+    from trajectoriz import _fts
+
+    session = tmp_path / "elsewhere" / "s1.jsonl"
+    session.parent.mkdir()
+    session.write_text(json.dumps({
+        "type": "user", "timestamp": "2026-12-29T07:40:22Z", "cwd": str(tmp_path),
+        "message": {"role": "user", "content": "which skills"},
+    }) + "\n")
+    rec = cli.TrajRecord("cl-0a1b2c3d", "claude", "2026-12-29T07:40:22Z", "which skills", session)
+    db = tmp_path / "fts.db"
+    _fts.build_index([rec], db_path=db)
+    monkeypatch.setattr(_fts, "fts_db_path", lambda cache_dir=None: db)
+    monkeypatch.setattr(cli, "_all_records", lambda: iter([]))
+    monkeypatch.setattr(cli.tz, "iter_all_records", lambda: iter([]))
+    return session
+
+
+@pytest.mark.parametrize("target", ["cl-0a1b2c3d", "cl-0a1b"])
+def test_find_record_falls_back_to_the_index(tmp_path, monkeypatch, target):
+    session = _index_claude_session(tmp_path, monkeypatch)
+    rec = cli._find_record(target)
+    assert rec is not None and rec.source == session
+
+
+def test_find_record_ignores_an_indexed_session_whose_file_is_gone(tmp_path, monkeypatch):
+    _index_claude_session(tmp_path, monkeypatch).unlink()
+    assert cli._find_record("cl-0a1b2c3d") is None
+
+
+def test_find_record_unknown_id_is_not_found(tmp_path, monkeypatch):
+    _index_claude_session(tmp_path, monkeypatch)
+    assert cli._find_record("cl-ffffffff") is None
+
+
 # ── cmd_show --step ──────────────────────────────────────────────────────────
 
 

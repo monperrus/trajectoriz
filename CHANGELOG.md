@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `show`, `info` and the other commands that take an ID also find a session that only the index knows, such as
+  one from `folders` when a sandbox hides `~/.config/trajectoriz.yaml`. `search` printed IDs they then refused.
+- The sessions in `$CLAUDE_CONFIG_DIR` are listed along with those in `~/.claude`.
 - `secrets`: the context of a leak no longer shows another secret that stands next to it.
 - Parsing a Claude session keeps only the fields it reads: 280 MiB instead of 667 for a 205 MB session.
 - Reading a session with a huge line no longer takes gigabytes of memory (2.1 GiB for a 203 MB tool
